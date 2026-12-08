@@ -1,0 +1,34 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Local secrets, proxy exports, probe manifests, and backups
+.env
+.env.*
+*.secret
+*.key
+*.pem
+*proxies*.txt
+*proxy*.txt
+*subscription*.yaml
+*subscription*.yml
+*private*.json
+*manifest*.json
+*.bak
+*.backup
+*.log
+tmp/
+work/
+outputs/
