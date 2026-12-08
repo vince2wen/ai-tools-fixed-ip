@@ -1,5 +1,7 @@
 # 给 AI 工具固定 IP（`ai-tools-fixed-ip`）使用教程
 
+**简体中文** | [English](README.en.md)
+
 想让 **Codex、Claude Code、Antigravity、T3 Code** 稳定走同一个固定 IP 出口，但不想让浏览器和其他日常软件跟着整机换 IP，也不想自己手写链式代理和分流规则？
 
 这篇教程会带你从零开始，一步步安装这个 Skill，让 AI 带着你完成 **环境识别 → 隔离测速 → 确认方案 → 应用配置 → 真实请求验收**。
@@ -218,7 +220,8 @@ T3 Code 的界面在浏览器里，但真正向模型发请求的可能是本机
 
 ```text
 ai-tools-fixed-ip/
-├── README.md                # 本使用教程
+├── README.md                # 中文使用教程（默认）
+├── README.en.md             # English tutorial
 ├── LICENSE                  # MIT 开源协议
 ├── .gitignore               # 防止误提交本地凭据与临时产物
 ├── SKILL.md                 # Skill 主流程与安全约束
