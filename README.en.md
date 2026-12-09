@@ -147,6 +147,12 @@ Before touching any live config, the agent tests candidates safely without switc
 2. **Compare same-region candidates & re-test finalists:** If multiple regions exist, you choose the region first; shortlisted chains undergo multiple rounds of testing.
 3. **Plain-language recommendation + preview:** You get a clear recommendation first, followed by redacted probe results and a preview of what will change.
 
+### Multiple static IPs: you choose the exit; Clash chooses the upstream
+
+Ask: “Give my AI tools a manual exit group for the US and Singapore, with Singapore selected initially.” Once applied, open **Clash Verge → Proxies → AI-出口** and select an exit without regenerating the config. For example, the US exit can switch from a Japanese upstream to a Hong Kong upstream while the AI service still sees exactly the same US IP.
+
+Each static IP gets its own option, even when two IPs are in the same region. If all upstreams for the selected IP fail, new requests fail rather than silently using another IP. Select a different exit yourself if needed. Verify with a new connection; existing sessions may need to reconnect. With only one static IP, the original single-exit workflow below stays unchanged: no extra selector.
+
 Example preview before confirmation (redacted):
 
 ```text

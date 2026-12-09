@@ -32,7 +32,7 @@ def validate(m):
         names.add(p["name"])
     for t in m["targets"]:
         require(https(t["url"]) and alias(t["name"]) and t["method"] in ("GET", "OPTIONS"))
-        require(t["status"] in (200, 204, 401) and isinstance(t["marker"], str) and t["marker"])
+        require(t["status"] in (200, 204, 401, 403, 405) and isinstance(t["marker"], str) and t["marker"])
     require(len({t["name"] for t in m["targets"]}) == len(m["targets"]))
 
 

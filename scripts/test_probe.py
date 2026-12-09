@@ -22,6 +22,17 @@ def check():
     ports.clear()
     assert run(m, False, 1, fake) == 0 and 50002 not in ports
     assert run(m, True, 2, fake) == 0 and ports.count(50002) == 4
+    for code in (403, 405):
+        m2 = dict(m, targets=[dict(name="AI", url="https://ai.example/models", method="GET",
+                                   status=code, marker="denied")])
+        assert run(m2, False, 1, lambda p, a, u, meth, c=code: (200, 1, b"", b"192.0.2.1") if u == m["echo"] else (c, 10, b"", b"denied")) == 0
+    try:
+        run(dict(m, targets=[dict(name="AI", url="https://ai.example/models", method="GET",
+                                  status=500, marker="err")]), False, 1, fake)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("unexpected status should fail validation")
 
 
 if __name__ == "__main__":
