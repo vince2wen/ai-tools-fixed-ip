@@ -1,4 +1,4 @@
 interface:
   display_name: "给 AI 工具固定 IP"
-  short_description: "帮你给常用 AI 编程工具选好线路，等你同意后再设置，不改其他软件。"
+  short_description: "选择固定出口地区，自动分段测速，推荐线路并配置到你的代理客户端。"
   default_prompt: "$ai-tools-fixed-ip 帮我设置固定 IP。"

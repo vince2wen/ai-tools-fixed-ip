@@ -51,38 +51,78 @@ def fetch(port, auth, url, method):
     return int(status), round(1000 * float(elapsed)), headers, body
 
 
-def measure(m, p, request):
-    status, _, _, body = request(p["port"], m["local_auth"], m["echo"], "GET")
+def measure_round(m, p, request):
+    args = p["port"], m["local_auth"]
     try:
-        ok = status == 200 and ipaddress.ip_address(body.strip().decode()) == ipaddress.ip_address(p["expected"])
+        status, _, _, body = request(*args, m["echo"], "GET")
+        if status != 200 or ipaddress.ip_address(body.strip().decode()) != ipaddress.ip_address(p["expected"]):
+            return "wrong-exit-or-echo", {}
     except (ValueError, UnicodeError):
-        ok = False
-    if not ok:
-        raise RuntimeError("wrong-exit-or-echo")
-    times = []
-    for t in m["targets"]:
-        status, ms, headers, body = request(p["port"], m["local_auth"], t["url"], t["method"])
-        if status != t["status"] or t["marker"].lower().encode() not in (headers+b"\n"+body).lower():
-            raise RuntimeError("%s:unexpected-%s" % (t["name"], status))
-        times.append(ms)
-    return times
+        return "wrong-exit-or-echo", {}
+    except RuntimeError as exc:
+        return "echo:" + str(exc), {}
+    except subprocess.TimeoutExpired:
+        return "echo:timeout", {}
+
+    targets = {}
+    for target in m["targets"]:
+        try:
+            status, ms, headers, body = request(*args, target["url"], target["method"])
+            if status != target["status"] or target["marker"].lower().encode() not in (headers+b"\n"+body).lower():
+                raise RuntimeError("unexpected-%s" % status)
+            targets[target["name"]] = (ms, None)
+        except RuntimeError as exc:
+            targets[target["name"]] = (None, str(exc))
+        except subprocess.TimeoutExpired:
+            targets[target["name"]] = (None, "timeout")
+    return None, targets
+
+
+def summarize(samples, targets):
+    matched = 0
+    good = []
+    failures = []
+    services = {t["name"]: {"times": [], "failures": []} for t in targets}
+    for echo_error, observations in samples:
+        if echo_error:
+            failures.append(echo_error)
+            continue
+        matched += 1
+        errors = []
+        for name, (ms, error) in observations.items():
+            if error:
+                services[name]["failures"].append(error)
+                errors.append(name + ":" + error)
+            else:
+                services[name]["times"].append(ms)
+        if errors:
+            failures.append(",".join(errors))
+        else:
+            good.append([observations[name][0] for name in services])
+
+    for row in services.values():
+        times = row.pop("times")
+        row.update(ok=len(times), tries=matched, skipped=len(samples)-matched,
+                   median_ms=statistics.median(times) if times else None)
+    return dict(ok=len(good), tries=len(samples), echo_ok=matched, failures=failures,
+                services=services, target_ttfb_median_ms=[statistics.median(col) for col in zip(*good)])
 
 
 def run(m, batch, rounds, request=fetch):
     validate(m)
     print("pair  pass/tries  target-TTFB-median(ms):", *(t["name"] for t in m["targets"]), " failures")
     for i, p in enumerate(m["pairs"] if batch else m["pairs"][:1]):
-        good, errors = [], []
+        samples = []
         for _ in range(rounds):
-            try:
-                good.append(measure(m, p, request))
-            except (RuntimeError, subprocess.TimeoutExpired) as e:
-                errors.append(str(e) if isinstance(e, RuntimeError) else "timeout")
-                if i == 0 and not good:
-                    break
-        print(p["name"], "%d/%d" % (len(good), len(good)+len(errors)),
-              *(statistics.median(col) for col in zip(*good)), ",".join(errors) or "-", flush=True)
-        if i == 0 and errors:
+            sample = measure_round(m, p, request)
+            samples.append(sample)
+            if i == 0 and sample[0]:
+                break
+        result = summarize(samples, m["targets"])
+        print(p["name"], "%d/%d" % (result["ok"], result["tries"]),
+              *result["target_ttfb_median_ms"], ",".join(result["failures"]) or "-", flush=True)
+        print(json.dumps(dict(pair=p["name"], **result)), flush=True)
+        if i == 0 and result["failures"]:
             print("pilot not stable; batch stopped")
             return 1
     return 0
