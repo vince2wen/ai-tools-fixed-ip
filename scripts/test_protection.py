@@ -76,7 +76,7 @@ class Protection(unittest.TestCase):
                 self.plan["id"],
                 os.environ["TEST_CORE"],
                 "1" * 20,
-                window=0.15,
+                window=0 if decision is None else p.WINDOW,
             )
 
     def status(self):
