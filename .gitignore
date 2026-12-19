@@ -45,3 +45,6 @@ change*.json
 daily.json
 operation.lock
 handover*.json
+protection*.json
+recovery/
+恢复原网络.command

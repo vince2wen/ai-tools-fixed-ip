@@ -14,6 +14,7 @@ import sys
 import tempfile
 from http.server import ThreadingHTTPServer
 
+import live
 from test_bench_mihomo import Echo, Socks, Server, serve
 
 
@@ -28,7 +29,7 @@ class Service(Echo):
 
 def run(core):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
-        path = Path(tmp)
+        path = Path(tmp).resolve()
         cert = path / "cert.pem"
         key = path / "key.pem"
         conf = path / "openssl.cnf"
@@ -158,10 +159,10 @@ def run(core):
         assert result["daily"]["F3"]["passed"] == 3
         assert all(len(g["evidence"]) == 2 for g in result["results"].values()), result
         plan = call("plan")
-        receipt = call("install", "--confirm", plan["preview_id"])
+        receipt = live.install(folder, root, plan["preview_id"], core)
         assert "test-password" in slot.read_text() and slot.stat().st_mode & 0o077 == 0
         assert call("plan")["action"] == "unchanged"
-        call("undo", "--confirm", receipt["undo"])
+        live.undo(folder, root, receipt["undo"])
         assert slot.read_text() == "// original"
 
         # Use a second, isolated Mihomo as a self-signed AnyTLS upstream.
@@ -188,7 +189,7 @@ def run(core):
         )
         proc = stack.enter_context(
             subprocess.Popen(
-                [core, "-d", tmp, "-f", str(server)],
+                [core, "-d", str(path), "-f", str(server)],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
@@ -233,9 +234,9 @@ def run(core):
         assert result["daily"]["F1"]["passed"] == 3
         plan = call("plan")
         assert plan["subscription_tls"] == ["F1"]
-        receipt = call("install", "--confirm", plan["preview_id"])
+        receipt = live.install(folder, root, plan["preview_id"], core)
         assert '"skip-cert-verify":true' in slot.read_text()
-        call("undo", "--confirm", receipt["undo"])
+        live.undo(folder, root, receipt["undo"])
         assert slot.read_text() == "// original"
         del cfg["subscription_tls"]
         node["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()

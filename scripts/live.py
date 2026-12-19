@@ -1,4 +1,4 @@
-"""Private v2 workflow. No automatic client discovery, reload or online checks."""
+"""Private v2 workflow. Only explicitly approved operations may reload or probe."""
 
 import argparse
 from collections import Counter
@@ -967,11 +967,23 @@ def controller(root, socket_path):
             self.sock.settimeout(4)
             self.sock.connect(str(socket_path))
 
-    def get(endpoint):
+    def get(endpoint, data=None):
         client = Controller("localhost")
         try:
-            client.request("GET", endpoint, headers={"Authorization": "Bearer " + secret})
+            headers = {"Authorization": "Bearer " + secret}
+            if data is None:
+                client.request("GET", endpoint, headers=headers)
+            else:
+                ensure(
+                    endpoint == "/configs?force=false" or endpoint.startswith("/proxies/"),
+                    "不支持的控制操作",
+                )
+                headers["Content-Type"] = "application/json"
+                client.request("PUT", endpoint, body=encode(data), headers=headers)
             resp = client.getresponse()
+            if data is not None:
+                ensure(resp.status == 204, "内核拒绝变更")
+                return
             ensure(resp.status == 200, "读取控制器失败，请检查内核位置及授权")
             return json.load(resp)
         finally:
@@ -1011,6 +1023,8 @@ def main():
     )
     cli.add_argument("--repeat", action="store_true")
     cli.add_argument("--socket", type=Path)
+    cli.add_argument("--service")
+    cli.add_argument("--independent-route-checked", action="store_true")
     cli.add_argument("--since", type=int)
     args = cli.parse_args()
     os.umask(0o077)
@@ -1087,15 +1101,25 @@ def main():
                 output = verify(folder, root, args.socket, args.since)
             else:
                 ensure(os.name == "posix" and args.confirm, "写入只支持已确认方案的 POSIX 环境")
-                import fcntl
+                import protection
 
-                fd = os.open(folder / "operation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "r+") as lock:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if action == "install":
-                        output = install(folder, root, args.confirm, args.core)
-                    else:
-                        output = undo(folder, root, args.confirm)
+                if action == "install":
+                    ensure(args.independent_route_checked, "先验证独立前置路径、旧 VPN 和恢复能力")
+                    output = protection.launch(
+                        folder, root, args.socket, args.service, args.confirm, args.core
+                    )
+                else:
+                    with protection.lock(folder):
+                        info = protection.state(folder)
+                        if info and info["status"] not in ("restored", "blocked"):
+                            ensure(
+                                info["root"] == str(root) and info["change"] == args.confirm,
+                                "恢复编号或客户端不匹配",
+                            )
+                            protection.recover(folder, info)
+                            output = {"status": protection.state(folder)["status"]}
+                        else:
+                            output = undo(folder, root, args.confirm)
         print(json.dumps(output, ensure_ascii=False))
     except Stop as err:
         cli.exit(2, str(err) + "\n")
@@ -1115,4 +1139,5 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.modules.setdefault("live", sys.modules[__name__])
     main()

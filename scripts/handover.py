@@ -178,6 +178,15 @@ def snapshot(folder, root, sock, service):
     ensure(all(client.read(k) == v for k, v in old.items()), "系统代理与服务设置不一致")
     cfg = load(folder / "settings.json")
     ensure(cfg.get("network") == "migrate" and cfg.get("daily"), "需明确选择迁移并配置日常线路")
+    protected = load(folder / "protection.json")
+    ensure(
+        protected["status"] == "committed"
+        and protected["root"] == str(root)
+        and protected["socket"] == str(sock)
+        and protected["service"] == service
+        and protected["change"] == live.journal(folder).get("id"),
+        "先完成受保护的扩展重载和验收",
+    )
     plan = live.prepare(folder, root)
     ensure(
         eligibility(state, cfg, plan["report"]["preflight"]) == "check-service-and-independent-route",
