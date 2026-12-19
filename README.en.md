@@ -2,6 +2,8 @@
 
 [简体中文](README.md) | **English**
 
+> **v2 offline preview** — Run `python3 -B scripts/preview.py examples/offline.json --format json` to inspect independent service groups with synthetic data. The preview never contacts or changes Clash. See the [preview guide in Chinese](docs/offline-preview.md). The live workflow below still uses the original shared selector.
+
 Want **Codex, Claude Code, Antigravity, or T3 Code** to consistently exit through the same static IP—without switching your browser or other everyday apps to that IP, and without hand-writing chained proxy and routing rules yourself?
 
 This tutorial walks you step by step through installing this skill and letting your AI agent guide you through **read nodes and fixed IPs → choose exit regions in chat → test routes → review pairings and confirm → apply and verify each tool**.

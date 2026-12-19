@@ -1,0 +1,217 @@
+{
+  "simulation": true,
+  "as_of": 1000,
+  "valid_for": 100,
+  "regions": ["SG", "HK"],
+  "cross_region": [],
+  "groups": {
+    "openai": {
+      "services": ["openai"],
+      "selected": "A"
+    },
+    "claude": {
+      "services": ["claude"],
+      "selected": "B"
+    },
+    "google-ai": {
+      "services": ["antigravity", "gemini"],
+      "selected": "H"
+    },
+    "search": {
+      "services": ["search"],
+      "selected": "H"
+    }
+  },
+  "daily": ["F4", "F5"],
+  "fronts": {
+    "F1": {
+      "id": 1,
+      "region": "SG",
+      "version": 1
+    },
+    "F2": {
+      "id": 2,
+      "region": "SG",
+      "version": 1
+    },
+    "F3": {
+      "id": 3,
+      "region": "SG",
+      "version": 1
+    },
+    "F4": {
+      "id": 4,
+      "region": "HK",
+      "version": 1
+    },
+    "F5": {
+      "id": 5,
+      "region": "HK",
+      "version": 1
+    }
+  },
+  "exits": {
+    "A": {
+      "id": 10,
+      "region": "SG",
+      "version": 1,
+      "approved": ["openai", "claude"]
+    },
+    "B": {
+      "id": 20,
+      "region": "SG",
+      "version": 1,
+      "approved": ["openai", "claude"]
+    },
+    "H": {
+      "id": 30,
+      "region": "HK",
+      "version": 1,
+      "approved": ["antigravity", "gemini", "search"]
+    }
+  },
+  "samples": [
+    {
+      "front": "F1",
+      "exit": "A",
+      "versions": [1, 1],
+      "at": 990,
+      "rounds": [
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 330,
+            "claude": 410
+          }
+        },
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 340,
+            "claude": 420
+          }
+        },
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 320,
+            "claude": 400
+          }
+        }
+      ]
+    },
+    {
+      "front": "F2",
+      "exit": "A",
+      "versions": [1, 1],
+      "at": 990,
+      "rounds": [
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 355
+          }
+        },
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 365
+          }
+        },
+        {
+          "echo": "A",
+          "ms": {
+            "openai": 345
+          }
+        }
+      ]
+    },
+    {
+      "front": "F3",
+      "exit": "B",
+      "versions": [1, 1],
+      "at": 990,
+      "rounds": [
+        {
+          "echo": "B",
+          "ms": {
+            "claude": 340
+          }
+        },
+        {
+          "echo": "B",
+          "ms": {
+            "claude": 350
+          }
+        },
+        {
+          "echo": "B",
+          "ms": {
+            "claude": 330
+          }
+        }
+      ]
+    },
+    {
+      "front": "F4",
+      "exit": "H",
+      "versions": [1, 1],
+      "at": 990,
+      "rounds": [
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 186,
+            "gemini": 195,
+            "search": 158
+          }
+        },
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 196,
+            "gemini": 205,
+            "search": 168
+          }
+        },
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 176,
+            "gemini": 185,
+            "search": 148
+          }
+        }
+      ]
+    },
+    {
+      "front": "F5",
+      "exit": "H",
+      "versions": [1, 1],
+      "at": 990,
+      "rounds": [
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 206,
+            "gemini": 217
+          }
+        },
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 216,
+            "gemini": 227
+          }
+        },
+        {
+          "echo": "H",
+          "ms": {
+            "antigravity": 196,
+            "gemini": 207
+          }
+        }
+      ]
+    }
+  ]
+}

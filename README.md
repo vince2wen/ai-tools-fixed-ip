@@ -2,6 +2,8 @@
 
 **简体中文** | [English](README.en.md)
 
+> **v2 开发预览**　运行 `python3 -B scripts/preview.py examples/offline.json`，用虚构数据查看各服务独立选出口的结果。不会连接或修改 Clash。详见[离线预览](docs/offline-preview.md)。下文的正式配置流程仍使用原版共享选择器。
+
 担心 **Codex、Claude Code、Antigravity、T3 Code** 因为节点 IP 频繁变动触发风控，想让它们稳定走同一个固定 IP，但又不想让浏览器和日常软件跟着换 IP，更不想自己研究复杂的 Clash 链式代理和分流规则？
 
 装上这个 Skill 后，你只需要像平常聊天一样和 AI 对话。它会一步步带你完成：**读取节点和固定 IP → 在聊天中选地区 → 分段与整链测速 → 查看配对并确认 → 应用配置、逐工具验收**，全程不用手写一行配置。
