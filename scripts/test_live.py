@@ -240,3 +240,64 @@ class Workflow(unittest.TestCase):
         (slot.parent / "active.yaml").write_text(json.dumps(self.base))
         plan = live.prepare(self.p, root)
         self.assertEqual(plan["merged"]["rules"][0], self.base["rules"][0])
+
+    def test_subscription_tls_requires_source_and_approval(self):
+        self.settings["subscription_tls"] = ["F1"]
+        cat, row = self.measured()
+        batch = next(live.batches(cat, self.settings))
+        ports = iter(range(20000, 20100)).__next__
+        with self.assertRaises(ValueError):
+            live.bench_mihomo.build(batch, ports)
+        with self.assertRaises(live.Stop):
+            live.measure(self.p, cat, self.settings, "/nonexistent", False)
+        config, _, _ = live.bench_mihomo.build(batch, ports, allowed_tls={"F1"})
+        self.assertIs(config["proxies"][0]["skip-cert-verify"], True)
+        self.assertFalse(config["proxies"][1].get("skip-cert-verify"))
+        root, _ = self.profile()
+        plan = live.prepare(self.p, root)
+        self.assertEqual(plan["report"]["subscription_tls"], ["F1"])
+        self.assertIs(plan["merged"]["proxies"][1]["skip-cert-verify"], True)
+        batch["exits"][row["exit"]]["proxy"]["skip-cert-verify"] = True
+        with self.assertRaises(ValueError):
+            live.bench_mihomo.build(batch, ports, allowed_tls={"F1"})
+        self.base["proxies"][0]["skip-cert-verify"] = False
+        self.write("nodes.yaml", self.base)
+        with self.assertRaises(live.Stop):
+            list(live.batches(live.catalog(self.p), self.settings))
+
+    def test_subscription_tls_cache_and_scope(self):
+        self.settings["subscription_tls"] = ["F1"]
+        cat, row = self.measured()
+        token = live.tls_review(cat, self.settings)["tls_review_id"]
+        self.base["proxies"][0]["server"] = "192.0.2.22"
+        self.write("nodes.yaml", self.base)
+        changed = live.catalog(self.p)
+        self.assertNotEqual(token, live.tls_review(changed, self.settings)["tls_review_id"])
+        del self.settings["subscription_tls"]
+        self.assertTrue(live.rank(cat, self.settings, [row])["claude"]["blocked"])
+        self.assertFalse(cat["fronts"]["F1"]["proxy"]["skip-cert-verify"])
+
+    def test_mixed_fronts_only_selected_original_exception_is_reused(self):
+        first = self.base["proxies"][0]
+        self.base["proxies"].extend(
+            [dict(first, name="other"), dict(first, name="pinned", fingerprint="ab" * 32)]
+        )
+        self.write("nodes.yaml", self.base)
+        self.settings.update(subscription_tls=["F1"], front_regions={"F2": "SG", "F3": "SG"})
+        cat = live.catalog(self.p)
+        review = live.tls_review(cat, self.settings)
+        self.assertEqual(review["subscription_tls_candidates"], ["F1", "F2"])
+        self.assertEqual(review["front_count"], 3)
+        batch = next(live.batches(cat, self.settings))
+        config, _, _ = live.bench_mihomo.build(
+            batch, iter(range(20000, 20100)).__next__, allowed_tls={"F1"}
+        )
+        self.assertEqual(
+            [n["name"] for n in config["proxies"] if n.get("skip-cert-verify")], ["front-F1"]
+        )
+        self.settings["subscription_tls"] = ["F3"]
+        with self.assertRaises(live.Stop):
+            live.tls_review(cat, self.settings)
+        self.settings.update(fronts=["F1"], subscription_tls=["F2"])
+        with self.assertRaises(live.Stop):
+            live.tls_review(cat, self.settings)

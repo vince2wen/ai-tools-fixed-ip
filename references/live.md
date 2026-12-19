@@ -6,7 +6,7 @@
 
 ## 材料与地区
 
-- `nodes.yaml` 为可信的完整节点定义副本，含 `proxies` 数组。指定文件可直接在私有目录使用。只有活动订阅时，在获得准备材料的权限后把活动节点复制到私有目录。先排除已有链和冲突，按原始位置编号 F1、F2 等。前置副本使用独立名称，保留服务器、端口、认证和 SNI。不会关闭 TLS 校验。
+- `nodes.yaml` 为可信的完整节点定义副本，含 `proxies` 数组。指定文件可直接在私有目录使用。只有活动订阅时，在获得准备材料的权限后把活动节点复制到私有目录。先排除已有链和冲突，按原始位置编号 F1、F2 等。前置副本使用独立名称，保留服务器、端口、认证和 SNI。默认严格校验，前置例外见下文。
 - `static-socks5.txt` 每行是 IPv4、端口、用户名、密码四段，用冒号分隔。默认接入 IP 就是期望回显 IP。可选 `regions.json` 是按原始行号从 1 编号的数组，例如 `[{"line":1,"region_label":"SG","protocol":"socks5"}]`。可另加 `expected`。地区和协议必须有来源。
 - 或使用 `static.csv`，表头为 `server,port,username,password,expected,protocol,region_label`。支持 socks5 或 http，域名入口要写明预期 IP。两种列表只选一种。重复行合并，同一 IP 多套不同资料需要先选一套。只有日常优化可以不提供静态代理。
 - `scan` 只读本地，输出前置编号与地区、静态出口别名和需要严格验证的副本数。ZZ 为未知地区，先核实再填。地区标签不能证明 IP 是住宅或证明真实出口。
@@ -48,6 +48,20 @@ python3 -B scripts/live.py scan "$P"
 `approved` 只填经过核实的服务资格。没有核实的地区不尝试。香港静态出口即使误填 openai 也会在探测前过滤。香港前置可显式配对其他获准出口。把 `["F3","出口别名"]` 放进 cross_region，必要时用 `front_regions` 对照表修正前置标签。`fronts` 和 `exits` 可缩小测试范围，省略表示全部。`daily` 是明确选定的普通前置。仅优化日常时可以只填 `{"groups":{},"daily":["F1","F2"]}`。
 
 每个选中服务给出一条经过核对的只读请求。用 HTTPS、GET 或 OPTIONS，状态限 200、204、401、403、405，同时要求稳定且特有的响应头或正文标记。403 等只能证明识别到特定响应，地区拒绝页、验证码页、统一拦截页不能当服务成功。响应上限 64 KiB，避免大型首页和重定向。禁止在 URL 中携带账号、令牌或查询参数。echo 仅返回单个 IP。自动测速及日常检测默认使用 https://www.gstatic.com/generate_204 ，可用 `health_url` 指定获准的 HTTPS 204 地址。
+
+## 前置证书选择
+
+先选软件和地区，再运行 `check`。不主动向节点发送证书探测。用 `front_count` 报告参与本次测速的不同前置数，`pairs` 为整链组合数。只有 `subscription_tls_candidates` 内的别名可选 A，包含本次选入的日常节点。以下授权仅涉及前置，静态代理定义和目标 HTTPS 验证保持不变。
+
+- **C 严格校验**为默认。省略 `subscription_tls`。从其他模式切回时删除这个字段并重新检查。失效线路不能挤掉其他可用线路。
+- **B 证书指纹**。在私有副本中为对应 AnyTLS 节点设置 `fingerprint`，使用独立可信来源提供的 64 位十六进制 SHA-256 叶证书指纹。保留原 SNI，不能用 `client-fingerprint` 代替。已有指纹时先核实，禁止自动覆盖。叶证书指纹只验证证书匹配，换证时需重新核实。参见 [Mihomo TLS 说明](https://wiki.metacubex.one/config/proxies/tls/)。指纹不匹配时不得自动退回 A。
+- **A 沿用订阅**。先说明前置可能被冒充，静态代理凭据可能泄露。明确同意后，才在本次私有 settings.json 加入例如 `"subscription_tls":["F1","F3"]`，只列用户接受且本次选中的别名。仅原本为布尔值 `skip-cert-verify: true` 且无指纹的前置可用。原节点及其他前置不变。再次执行 `check`，核实输出的范围，取 `tls_review_id` 作为下方 TLS_ID。此时用下面的命令代替常规 bench，仍需获准测速并确认路由隔离。
+
+```sh
+python3 -B scripts/live.py bench "$P" --core "$CORE" --isolated-route-checked --accept-subscription-tls "$TLS_ID"
+```
+
+编号绑定本机、所选配置、相关前置及出口。改变范围或节点后重新 check，新增风险需重新征得同意。不能只凭旧文件认定已经同意。若先小样本后扩大，在已同意范围内同步调整前置列表和例外列表。测速缓存按实际校验参数区分。plan 中的 `subscription_tls` 只列实际将写入扩展的例外。需在写入前说明重载后的长期影响并单独确认。修改 settings.json 不会改变已经安装的扩展，恢复严格校验需重新规划并应用，或撤销。
 
 ## 隔离探测
 

@@ -108,7 +108,7 @@ def catalog(folder):
         fronts[f] = {
             "proxy": proxy,
             "region": region if region != "unknown" else "ZZ",
-            "strict_copy": bool(node.get("skip-cert-verify")),
+            "strict_copy": node.get("skip-cert-verify") is True,
         }
         try:
             address = str(ipaddress.ip_address(proxy["server"]))
@@ -160,6 +160,9 @@ def summary(catalog):
         "fronts": len(fs),
         "by_region": dict(Counter(f["region"] for f in fs.values())),
         "strict_tls_copies": sum(f["strict_copy"] for f in fs.values()),
+        "subscription_tls_candidates": [
+            f for f, v in fs.items() if v["strict_copy"] and not v["proxy"].get("fingerprint")
+        ],
         "front_regions": {k: v["region"] for k, v in fs.items()},
         "exits": {k: v["region"] for k, v in catalog["exits"].items()},
     }
@@ -182,11 +185,24 @@ def validate(cat, cfg):
             "interface-name",
             "front_regions",
             "health_url",
+            "subscription_tls",
         },
         "未知设置或模拟数据，拒绝进入真实流程",
     )
     ensure(cfg["groups"] or cfg.get("daily"), "请选择服务")
     ensure(re.fullmatch(r"https://[a-zA-Z0-9.:/_-]+", health_url(cfg)), "健康检测需要 HTTPS 地址")
+    requested = cfg.get("subscription_tls", [])
+    unique_strings(requested)
+    ensure(set(requested) <= cat["fronts"].keys(), "沿用证书设置的前置不存在，请重新清点")
+    for alias, front in cat["fronts"].items():
+        proxy = front["proxy"]
+        if alias in requested:
+            ensure(
+                front["strict_copy"] and not proxy.get("fingerprint"),
+                "仅允许沿用原本跳过校验且没有证书指纹的前置设置",
+            )
+        if "skip-cert-verify" in proxy:
+            proxy["skip-cert-verify"] = alias in requested
     used = set()
     for name, group in cfg["groups"].items():
         ensure(
@@ -337,7 +353,42 @@ def daily_batch(cat, cfg):
     return plan
 
 
-def measure(folder, cat, cfg, core, repeat):
+def tls_review(cat, cfg):
+    pairs = [pair for batch in batches(cat, cfg) for pair in batch["pairs"]]
+    active = {f for f, _ in pairs} | set(cfg.get("daily", []))
+    requested = sorted(cfg.get("subscription_tls", []))
+    ensure(set(requested) <= active, "沿用订阅设置的前置必须在本次实际测速范围内")
+    report = {
+        "pairs": len(pairs),
+        "exits": dict(Counter(e for f, e in pairs)),
+        "daily": cfg.get("daily", []),
+        "subscription_tls": requested,
+        "front_count": len(active),
+        "subscription_tls_candidates": sorted(
+            active.intersection(summary(cat)["subscription_tls_candidates"])
+        ),
+    }
+    if requested:
+        # Bind consent to the actual routes, not just positional F numbers.
+        scope = [
+            platform.node(),
+            cfg,
+            pairs,
+            {f: cat["fronts"][f] for f in requested},
+            {e: cat["exits"][e] for f, e in pairs if f in requested},
+        ]
+        report["tls_review_id"] = digest(encode(scope))[:20]
+        report["warning"] = "这些前置跳过身份校验，可能遭冒充并暴露静态代理凭据"
+    return report
+
+
+def measure(folder, cat, cfg, core, repeat, approval=None):
+    review = tls_review(cat, cfg)
+    allowed = set(review["subscription_tls"])
+    ensure(
+        approval == review.get("tls_review_id"),
+        "请先 check 并说明前置冒充和凭据泄露风险，明确同意后用本次编号 --accept-subscription-tls",
+    )
     path = folder / "observations.json"
     cache = load(path) if path.exists() else []
     rows = {(row["front"], row["exit"]): row for row in cache}
@@ -350,19 +401,19 @@ def measure(folder, cat, cfg, core, repeat):
             ]
         if not batch["pairs"]:
             continue
-        for item in bench_mihomo.execute(batch, core, 3):
+        for item in bench_mihomo.execute(batch, core, 3, allowed_tls=allowed):
             rows[item["front"], item["exit"]] = record(batch, item)
         save(path, encode(list(rows.values())))
     daily = {}
     if cfg.get("daily"):
         batch = daily_batch(cat, cfg)
-        daily = bench_mihomo.execute(batch, core, 3)
+        daily = bench_mihomo.execute(batch, core, 3, allowed_tls=allowed)
         save(
             folder / "daily.json",
             encode(dict(at=int(time.time()), identity=digest(encode(batch)), results=daily)),
         )
     ensure(total or daily, "无合格组合，请核对同区前置、出口和服务资格")
-    return {"pairs": total, "results": rank(cat, cfg, list(rows.values())), "daily": daily}
+    return {**review, "results": rank(cat, cfg, list(rows.values())), "daily": daily}
 
 
 def extension(cat, cfg, groups, original=None, overrides=()):
@@ -536,6 +587,10 @@ def prepare(folder, root):
             key=lambda f: samples["results"][f]["median_ms"],
         )
         ensure(cfg["daily"], "没有通过检测的日常上网节点")
+    included = set(cfg.get("daily", []))
+    for group in groups.values():
+        for aliases in group["routes"].values():
+            included.update(aliases)
     slot, base, context = profile(root)
     previous = read(slot)
     state = journal(folder)
@@ -580,6 +635,7 @@ def prepare(folder, root):
             "groups": groups,
             "daily": cfg.get("daily", []),
             "override_indices": cfg.get("override_indices", []),
+            "subscription_tls": sorted(included.intersection(cfg.get("subscription_tls", []))),
             "previous_groups": sorted(state.get("selected", {})),
             "removed_groups": sorted(set(state.get("selected", {})) - set(groups)),
             "undo": state.get("id"),
@@ -766,6 +822,11 @@ def main():
     cli.add_argument("--core", type=Path)
     cli.add_argument("--confirm")
     cli.add_argument("--isolated-route-checked", action="store_true")
+    cli.add_argument(
+        "--accept-subscription-tls",
+        metavar="TLS_REVIEW_ID",
+        help="Explicit consent to reuse reviewed upstream TLS exceptions during bench",
+    )
     cli.add_argument("--repeat", action="store_true")
     cli.add_argument("--socket", type=Path)
     cli.add_argument("--since", type=int)
@@ -792,12 +853,7 @@ def main():
             else:
                 cfg = load(folder / "settings.json")
                 if action == "check":
-                    pairs = [pair for batch in batches(cat, cfg) for pair in batch["pairs"]]
-                    output = {
-                        "pairs": len(pairs),
-                        "exits": dict(Counter(e for f, e in pairs)),
-                        "daily": cfg.get("daily", []),
-                    }
+                    output = tls_review(cat, cfg)
                     previous = folder / "observations.json"
                     if previous.exists():
                         output["cached"] = rank(cat, cfg, load(previous))
@@ -806,7 +862,9 @@ def main():
                         args.core and args.core.is_absolute() and args.isolated_route_checked,
                         "先核实前置路由不被现用代理再次接管，再指定内核与隔离检查标记",
                     )
-                    output = measure(folder, cat, cfg, str(args.core), args.repeat)
+                    output = measure(
+                        folder, cat, cfg, str(args.core), args.repeat, args.accept_subscription_tls
+                    )
         else:
             ensure(args.verge_dir, "需要明确指定 Clash Verge 数据目录")
             root = args.verge_dir.resolve(strict=True)

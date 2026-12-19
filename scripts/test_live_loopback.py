@@ -5,6 +5,10 @@ import json
 import os
 from pathlib import Path
 import ssl
+import socket
+import time
+import hashlib
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -119,7 +123,7 @@ def run(core):
         slot = root / "profiles/slot.js"
         slot.write_text("// original")
 
-        def call(action, *extra):
+        def call(action, *extra, rejected=False):
             args = [
                 sys.executable,
                 "-B",
@@ -139,6 +143,9 @@ def run(core):
                 text=True,
                 env=dict(os.environ, CURL_CA_BUNDLE=str(cert)),
             )
+            if rejected:
+                assert r.returncode == 2 and "--accept-subscription-tls" in r.stderr
+                return
             assert r.returncode == 0, (action, r.stderr, r.stdout)
             assert "test-password" not in r.stdout + r.stderr
             print(action, "OK")
@@ -155,6 +162,91 @@ def run(core):
         assert call("plan")["action"] == "unchanged"
         call("undo", "--confirm", receipt["undo"])
         assert slot.read_text() == "// original"
+
+        # Use a second, isolated Mihomo as a self-signed AnyTLS upstream.
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            local = sock.getsockname()[1]
+        password = secrets.token_hex(20)
+        inbound = dict(
+            name="test",
+            type="anytls",
+            listen="127.0.0.1",
+            port=local,
+            users={"demo": password},
+            certificate=str(cert),
+            **{"private-key": str(key)},
+        )
+        server = path / "test-inbound.json"
+        server.write_text(
+            json.dumps(
+                dict(
+                    listeners=[inbound], rules=["IP-CIDR,127.0.0.1/32,DIRECT,no-resolve", "MATCH,REJECT"]
+                )
+            )
+        )
+        proc = stack.enter_context(
+            subprocess.Popen(
+                [core, "-d", tmp, "-f", str(server)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        stack.callback(proc.terminate)
+        for _ in range(60):
+            assert proc.poll() is None, "test AnyTLS core stopped"
+            try:
+                with socket.create_connection(("127.0.0.1", local), timeout=0.3):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            raise AssertionError("missing test AnyTLS listener")
+        node = dict(
+            name="test",
+            type="anytls",
+            server="127.0.0.1",
+            port=local,
+            password=password,
+            sni="localhost",
+            **{"skip-cert-verify": True},
+        )
+
+        def save_case():
+            (folder / "nodes.yaml").write_text(json.dumps({"proxies": [node]}))
+            (folder / "settings.json").write_text(json.dumps(cfg))
+
+        cfg.update(fronts=["F1"], daily=["F1"], front_regions={"F1": "SG"})
+        save_case()
+        flags = ["--isolated-route-checked"]
+        strict = call("bench", *flags)
+        assert all(g["blocked"] for g in strict["results"].values())
+        assert not strict["daily"]["F1"]["passed"]
+        cfg["subscription_tls"] = ["F1"]
+        save_case()
+        token = call("check")["tls_review_id"]
+        call("bench", *flags, rejected=True)
+        call("bench", *flags, "--accept-subscription-tls", "wrong", rejected=True)
+        result = call("bench", *flags, "--accept-subscription-tls", token)
+        assert all(g["selected"] for g in result["results"].values()), result
+        assert result["daily"]["F1"]["passed"] == 3
+        plan = call("plan")
+        assert plan["subscription_tls"] == ["F1"]
+        receipt = call("install", "--confirm", plan["preview_id"])
+        assert '"skip-cert-verify":true' in slot.read_text()
+        call("undo", "--confirm", receipt["undo"])
+        assert slot.read_text() == "// original"
+        del cfg["subscription_tls"]
+        node["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+        save_case()
+        pinned = call("bench", *flags)
+        assert all(g["selected"] for g in pinned["results"].values()), pinned
+        assert call("plan")["subscription_tls"] == []
+        node["fingerprint"] = "00" * 32
+        save_case()
+        wrong = call("bench", *flags)
+        assert all(g["blocked"] for g in wrong["results"].values()), wrong
+        print("AnyTLS strict, reviewed subscription, valid and invalid pins OK")
 
 
 if __name__ == "__main__":

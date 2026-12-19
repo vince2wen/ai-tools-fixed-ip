@@ -18,7 +18,22 @@ import probe
 import probe_legs
 
 
-def build(plan, reserve):
+def build(plan, reserve, *, allowed_tls=()):
+    # Low-level JSON plans cannot grant themselves permission.
+    def upstream_copy(alias):
+        front = plan["fronts"][alias]
+        node = dict(front["proxy"], name="front-" + alias)
+        if node.get("dialer-proxy"):
+            raise ValueError("dependent front")
+        if node.get("skip-cert-verify") and not (
+            alias in allowed_tls
+            and front.get("strict_copy") is True
+            and node["skip-cert-verify"] is True
+            and not node.get("fingerprint")
+        ):
+            raise ValueError("unapproved front TLS setting")
+        return node
+
     auth = {"username": secrets.token_hex(12), "password": secrets.token_hex(20)}
     local_auth = auth["username"] + ":" + auth["password"]
     legs = {"local_auth": local_auth, "fronts": {}, "exits": {}, "pairs": plan["pairs"]}
@@ -55,9 +70,7 @@ def build(plan, reserve):
     seen = set()
     for front_id in plan.get("daily", []):
         probe_legs.alias(front_id)
-        node = dict(plan["fronts"][front_id]["proxy"], name="front-" + front_id)
-        if node.get("dialer-proxy") or node.get("skip-cert-verify"):
-            raise ValueError("unverified daily node")
+        node = upstream_copy(front_id)
         cfg["proxies"].append(node)
         legs["fronts"][front_id] = {"listener": listener(node["name"])}
     for index, (front_id, exit_id) in enumerate(plan["pairs"], 1):
@@ -69,9 +82,7 @@ def build(plan, reserve):
         front = plan["fronts"][front_id]
         front_name = "front-" + front_id
         if front_id not in legs["fronts"]:
-            upstream = dict(front["proxy"], name=front_name)
-            if upstream.get("dialer-proxy") or upstream.get("skip-cert-verify"):
-                raise ValueError("front requires external dependencies or unverified TLS")
+            upstream = upstream_copy(front_id)
             cfg["proxies"].append(upstream)
             legs["fronts"][front_id] = dict(front.get("tcp_endpoint", {}), listener=listener(front_name))
 
@@ -143,7 +154,7 @@ def benchmark(plan, full, rounds):
     return records
 
 
-def execute(plan, core, rounds):
+def execute(plan, core, rounds, *, allowed_tls=()):
     if not shutil.which("lsof"):
         raise ValueError("listener ownership requires lsof")
     with tempfile.TemporaryDirectory(prefix="ai-fixed-ip-") as work, ExitStack() as held:
@@ -153,7 +164,7 @@ def execute(plan, core, rounds):
             sock.bind(("127.0.0.1", 0))
             return sock.getsockname()[1]
 
-        cfg, legs, full = build(plan, reserve)
+        cfg, legs, full = build(plan, reserve, allowed_tls=allowed_tls)
         config = Path(work) / "profile.yaml"
         with open(config, "x", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
             json.dump(cfg, out)
