@@ -14,6 +14,10 @@ python3 -B scripts/preview.py examples/offline.json --format json
 
 For a real setup, ask your agent to inspect local materials and show a plan before changing Clash. Give it file paths, never paste credentials. Select the services and eligible exit regions. Codex excludes Hong Kong exits. Antigravity may use Hong Kong, subject to account eligibility. Verify each service separately. Domain rules can also affect other apps using the same host.
 
+## Existing VPN
+
+Keep the current VPN running. Inspect system proxies and existing TUN forwarding before measuring. Quick mode seeks three passing paths per group and exit, expanding on demand. Full mode tests all approved pairs. The experimental [macOS proxy trial](references/handover.md) requires an explicit migration request and a new Codex connection. An independent local process attempts to restore the previous local proxy ports on timeout. It does not stop VPN clients, expand TUN routes or restore DNS. Live system switching remains unverified.
+
 ## Support and limits
 
 The live workflow targets macOS with Clash Verge Rev, Mihomo, Python 3.9+, PyYAML, Node.js, curl and lsof. Windows writes are disabled. Linux client integration is unverified. No nodes or static IPs are supplied. Input can be a SOCKS5 text file with region labels or an HTTP/SOCKS5 CSV. Keep materials, generated scripts and backups private. They contain credentials.

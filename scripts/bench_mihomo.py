@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import probe
@@ -224,8 +225,9 @@ def execute(plan, core, rounds, *, allowed_tls=()):
                 if denied.stdout not in (b"403", b"407"):
                     raise RuntimeError("isolated listener authentication not verified")
             if plan.get("daily"):
-                results = {}
-                for f, front in legs["fronts"].items():
+
+                def daily_test(item):
+                    f, front = item
                     times = []
                     for _ in range(rounds):
                         try:
@@ -236,12 +238,15 @@ def execute(plan, core, rounds, *, allowed_tls=()):
                                 times.append(ms)
                         except (RuntimeError, subprocess.TimeoutExpired):
                             pass
-                    results[f] = {
+                    result = {
                         "passed": len(times),
                         "median_ms": statistics.median(times) if times else None,
                     }
                     progress(f"日常上网 {f} · 通过 {len(times)}/{rounds}")
-                return results
+                    return f, result
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    return dict(pool.map(daily_test, legs["fronts"].items()))
             total = len(legs["pairs"])
 
             def start_legs(index, front, exit_id):

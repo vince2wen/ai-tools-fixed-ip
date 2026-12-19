@@ -40,7 +40,7 @@ def fetch(port, auth, url, method):
     cmd = ["curl", "-q", "--globoff", "--silent", "--config", "-", "--proxy", "http://127.0.0.1:%d" % port,
            "--noproxy", "", "--request", method, "--max-time", "10", "--max-filesize", "65536",
            "--suppress-connect-headers", "-i", "-w", "\n%{http_code} %{time_starttransfer}", url]
-    r = subprocess.run(cmd, input=('proxy-user = "%s"\n' % auth).encode(), capture_output=True, timeout=12)
+    r = subprocess.run(cmd, input=('proxy-user = "%s"\n' % auth).encode() if auth else b"", capture_output=True, timeout=12)
     if r.returncode:
         raise RuntimeError("curl-%d" % r.returncode)
     raw, metrics = r.stdout.rsplit(b"\n", 1)

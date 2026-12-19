@@ -30,13 +30,19 @@
 
 服务范围由[域名表](scripts/preview_config.py)决定。同一域名的其他进程也可能命中。T3 取决于实际后端。自定义网关、远端和容器的出口须单独核对。服务政策与账号资格见[产品设计](docs/product-design.md)。
 
+## 已经开着 VPN，如何开始
+
+默认保留原 VPN。先查清系统代理与 Clash TUN 分别接管哪些请求，再决定测试范围。日常优化只处理进入 Clash 的流量。要把系统代理迁到 Clash 时，请明确提出，旧客户端会保持运行。
+
+[macOS 代理试切](references/handover.md)为实验功能，仅支持指定条件下的本地无认证代理与可观察的 Codex 新连接。默认 120 秒内未完成验收会尝试恢复代理端口。它不负责恢复 DNS、TUN、客户端重载或被终止的 VPN。尚未在真实系统上执行切换验收。
+
 ## 真实配置与恢复
 
 当前实现针对 macOS 上的 Clash Verge Rev 和 Mihomo。需要 Python 3.9+、PyYAML、Node.js、curl、lsof 及可执行内核。Linux 尚未做完整客户端验证，Windows 当前不支持自动写入。仅离线演示不需要 PyYAML 或 Clash。
 
 1. 从私有材料清点前置、固定 IP 和地区。静态代理支持 SOCKS5 或 HTTP。先选软件和地区，再处理前置证书。默认严格校验，可使用可信指纹。用户明确接受冒充和凭据泄露风险后，可仅对指定前置[沿用订阅设置](references/live.md#前置证书选择)，失败不会自动降级。
-2. 按实际服务定义无账号的探测。先小样本试通，再对获准的配对复测。只保留回显与服务都达标的链。默认自动测速间隔为 120 分钟，容差 50 毫秒。
-3. 生成独立脚本并校验合并结果。只写活动项的空白或本工具管理的独立脚本槽。冲突时保留原文件。不会自动切换 TUN、系统代理或嗅探。
+2. 按实际服务定义无账号的探测。默认每个出口为每组优先找 3 条合格线路，不够再补测。可选择全量。只保留回显与服务都达标的链。默认自动测速间隔为 120 分钟，容差 50 毫秒。
+3. 生成独立脚本并校验合并结果。只写活动项的空白或本工具管理的独立脚本槽。冲突时保留原文件。扩展安装本身不会切换系统代理、TUN 开关或嗅探。显式迁移可预览替换一条旧的本地 TUN 转发规则。
 4. 确认后备份并写入，通过客户端重载。检查实际菜单、目标软件新连接及其他网络对照。回显与独立链路测试无法替代应用验收。
 5. 需要恢复时使用原私有目录和变更编号执行 undo，再重载。用户后来修改过的脚本不会被直接覆盖。
 
@@ -53,7 +59,7 @@ python3 -B scripts/preview.py examples/offline.json
 python3 -B scripts/test_preview.py
 python3 -B scripts/test_probe.py
 python3 -B scripts/test_inventory.py
-TEST_CORE="$CORE" python3 -B -m unittest discover -s scripts -p 'test_live.py'
+TEST_CORE="$CORE" python3 -B -m unittest discover -s scripts -p 'test_*.py'
 python3 -B scripts/test_bench_mihomo.py --core "$CORE"
 python3 -B scripts/test_live_loopback.py "$CORE"
 ```

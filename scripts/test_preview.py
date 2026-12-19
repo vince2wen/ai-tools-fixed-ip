@@ -68,6 +68,7 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("DOMAIN-SUFFIX,claude.ai,AI/claude", rules)
         self.assertIn("DOMAIN-SUFFIX,chatgpt.site,AI/openai", rules)
         self.assertIn("DOMAIN,gemini.google.com,AI/google-ai", rules)
+        self.assertIn("DOMAIN,daily-cloudcode-pa.googleapis.com,AI/google-ai", rules)
         self.assertNotIn("DOMAIN-SUFFIX,google.com,AI/search", rules)
         self.assertIn("NETWORK,UDP", rules[rules.index("DOMAIN-SUFFIX,claude.ai,AI/claude") - 1])
         self.assertEqual(rules[-1], "MATCH,Daily")

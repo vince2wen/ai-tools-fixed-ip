@@ -12,8 +12,10 @@
 - `scan` 只读本地，输出前置编号与地区、静态出口别名和需要严格验证的副本数。ZZ 为未知地区，先核实再填。地区标签不能证明 IP 是住宅或证明真实出口。
 
 ```sh
-python3 -B scripts/live.py scan "$P"
+python3 -B scripts/live.py scan "$P" --verge-dir "$V"
 ```
+
+scan 可不指定客户端，指定 V 时增加本地系统代理和活动订阅检查。端口号不能证明接管方，要与对应进程、运行配置和真实连接核对。遇到已有自定义扩展时先报告，不覆盖、不临时复制修改模板。
 
 ## 准备 settings.json
 
@@ -21,6 +23,9 @@ python3 -B scripts/live.py scan "$P"
 
 ```json
 {
+  "network":"keep",
+  "speed":"quick",
+  "keep_routes":3,
   "groups": {
     "openai": {"services":["openai"]},
     "claude": {"services":["claude"]},
@@ -49,6 +54,18 @@ python3 -B scripts/live.py scan "$P"
 
 每个选中服务给出一条经过核对的只读请求。用 HTTPS、GET 或 OPTIONS，状态限 200、204、401、403、405，同时要求稳定且特有的响应头或正文标记。403 等只能证明识别到特定响应，地区拒绝页、验证码页、统一拦截页不能当服务成功。响应上限 64 KiB，避免大型首页和重定向。禁止在 URL 中携带账号、令牌或查询参数。echo 仅返回单个 IP。自动测速及日常检测默认使用 https://www.gstatic.com/generate_204 ，可用 `health_url` 指定获准的 HTTPS 204 地址。
 
+## 测速之前先检查现有规则
+
+```sh
+python3 -B scripts/live.py preflight "$P" --verge-dir "$V"
+```
+
+只读预检无需测速记录。看 system_proxy、local_tun_handoffs、restricted_tun 和 daily_may_bypass，解释现有应用为何会进入不同代理。列表编号从 0 开始。存在复杂规则或运行配置与订阅不一致时，需单独核对真实命中情况。新版本安装后会在私有变更记录保存节点摘要。changed_fronts 根据原行号比较内容，节点重排也会被标为变化。旧记录无摘要时不能宣称节点未变。核对 missing_exits 和当前手选，不能直接沿用消失的出口。
+
+- network 默认 keep，保留旧 VPN 和 TUN 转发。daily 只影响到达 Clash 兜底的流量。仅优化 AI 时省略 daily。
+- 明确选择 migrate 时，先读[系统代理试切](handover.md)。若存在唯一一条 IN-TYPE,TUN 转发到已核实的本地 HTTP 或 SOCKS5 代理，可以在预览中设置 handoff_port 为其整数端口，把该规则目标改到 FixedIP/Daily。仅适用于已选日常优化的迁移方案。保留其余规则和 TUN 网段，端口或规则不符时停止。写入授权必须覆盖这条规则的变化。不能确认独立恢复时不安装这项变化。
+- speed 默认 quick，keep_routes 可填 3 到 5。每个服务组、每个出口先凑足该数量的合格线路。开启日常优化时先按普通前置健康率和延迟排序，否则按指定顺序。数量不足继续补测，直到满足或穷尽。first_pass_limit 是冷启动首批预计组合上限，candidate_pairs 是全部范围。full 测所有获准组合，仍只安装排名靠前的线路。日常菜单也最多保留 keep_routes 个前置。快速模式不能保证找到全局最快线路。
+
 ## 前置证书选择
 
 先选软件和地区，再运行 `check`。不主动向节点发送证书探测。用 `front_count` 报告参与本次测速的不同前置数，`pairs` 为整链组合数。只有 `subscription_tls_candidates` 内的别名可选 A，包含本次选入的日常节点。以下授权仅涉及前置，静态代理定义和目标 HTTPS 验证保持不变。
@@ -58,7 +75,7 @@ python3 -B scripts/live.py scan "$P"
 - **A 沿用订阅**。先说明前置可能被冒充，静态代理凭据可能泄露。明确同意后，才在本次私有 settings.json 加入例如 `"subscription_tls":["F1","F3"]`，只列用户接受且本次选中的别名。仅原本为布尔值 `skip-cert-verify: true` 且无指纹的前置可用。原节点及其他前置不变。再次执行 `check`，核实输出的范围，取 `tls_review_id` 作为下方 TLS_ID。此时用下面的命令代替常规 bench，仍需获准测速并确认路由隔离。
 
 ```sh
-python3 -B scripts/live.py bench "$P" --core "$CORE" --isolated-route-checked --accept-subscription-tls "$TLS_ID"
+python3 -B scripts/live.py bench "$P" --verge-dir "$V" --core "$CORE" --isolated-route-checked --accept-subscription-tls "$TLS_ID"
 ```
 
 编号绑定本机、所选配置、相关前置及出口。改变范围或节点后重新 check，新增风险需重新征得同意。不能只凭旧文件认定已经同意。若先小样本后扩大，在已同意范围内同步调整前置列表和例外列表。测速缓存按实际校验参数区分。plan 中的 `subscription_tls` 只列实际将写入扩展的例外。需在写入前说明重载后的长期影响并单独确认。修改 settings.json 不会改变已经安装的扩展，恢复严格校验需重新规划并应用，或撤销。
@@ -67,12 +84,12 @@ python3 -B scripts/live.py bench "$P" --core "$CORE" --isolated-route-checked --
 
 ```sh
 python3 -B scripts/live.py check "$P"
-python3 -B scripts/live.py bench "$P" --core "$CORE" --isolated-route-checked
+python3 -B scripts/live.py bench "$P" --verge-dir "$V" --core "$CORE" --isolated-route-checked
 ```
 
 check 显示配对数和已有缓存的结果。第二条命令会使用真实网络。仅当用户授权、前置服务地址已核实、系统路由确认不再经过生产代理时才能加隔离标志。必要时使用 `interface-name` 绑定已核实的物理出口。该参数会同时用于生成的前置。需要额外 DNS、hosts、外部插件或其他代理链才能复现时，不直接使用简化组合。
 
-每批最多 12 对，每对默认三轮，首轮回显失败时停止该对。先选一个前置和一个出口试通，再扩大范围。分段记录和整链结果逐行输出，最后一行是汇总。每轮先核对回显，再按服务分别测试。回显异常的链保守排除。至少三轮且有三分之二同轮成功才入选。共用时取同轮最慢服务的耗时中位数。每条完整链单独保存观测，24 小时内可复用相同主机、前置、出口、目标和出接口的记录。`--repeat` 强制复测。变更凭据和地区后重新 check。日常节点每次独立验证，仅保留三次中至少两次返回 204 的线路。
+每批最多 12 对，每对默认三轮，首轮回显失败时停止该对。首次使用未知材料时可先小样本验证。汇总区分 tested 新测、cached_pairs 复用与 untested 未测，未测不能说失败。分段记录和整链结果逐行输出，最后一行是汇总。每轮先核对回显，再按服务分别测试。回显异常的链保守排除。至少三轮且有三分之二同轮成功才入选。共用时取同轮最慢服务的耗时中位数。每条完整链单独保存观测，24 小时内可复用相同主机、前置、出口、目标和出接口的记录。`--repeat` 强制复测。变更凭据和地区后重新 check。日常节点每次独立验证，仅保留三次中至少两次返回 204 的线路。
 
 ## 安装与恢复
 
@@ -81,7 +98,7 @@ python3 -B scripts/live.py plan "$P" --verge-dir "$V" --core "$CORE"
 python3 -B scripts/live.py install "$P" --verge-dir "$V" --core "$CORE" --confirm "$PREVIEW_ID"
 ```
 
-第一条只计算计划。在 Node 中用内置模板对活动源副本运行两次，确认不会叠加，再以临时目录运行内核 `-t`。校验完整配置可能需要客户端已有的规则集或地理数据，缺失时停止。只支持规则模式、末尾唯一 MATCH、独立且空白或本工具管理的脚本。全局和独立扩展复杂时停止。脚本不会执行用户的自定义 JS。显式目标规则重叠会提示从 0 起的序号。只在核对并获准让新规则优先后，才可把这些编号写入 `override_indices` 重新预览。对正则、规则集和复杂逻辑还需人工核对，不能仅凭脚本判断没有冲突。
+第一条只计算计划。在 Node 中用内置模板对活动源副本运行两次，确认不会叠加，再以临时目录运行内核 `-t`。校验完整配置可能需要客户端已有的规则集或地理数据，缺失时停止。只支持规则模式、末尾唯一 MATCH、独立且空白或本工具管理的脚本。全局和独立扩展复杂时停止。脚本不会执行用户的自定义 JS。显式目标规则重叠会提示从 0 起的序号。预览自动列出 override_indices 并模拟新规则优先，无须为离线计算另行询问。在最终确认中说明受影响规则，用户不同意则不安装。对正则、规则集和复杂逻辑还需人工核对，不能仅凭脚本判断没有冲突。
 
 第二条仅在用户确认具体影响范围后执行，PREVIEW_ID 取自本次 plan。自动提交只支持 POSIX 独立脚本文件。写前重算输入、创建私有备份、记录 change.json 和本次变更，原子替换当前脚本。扩展脚本和展开配置含明文代理资料，核实客户端目录权限，避免同步到云端。当前订阅不会被替换。前置是本次验证过的独立副本，原订阅节点更新后须重新拷贝材料、探测变化项并重新规划。自动测速不会验证公网 IP 是否一直不变。
 
@@ -94,4 +111,6 @@ python3 -B scripts/live.py undo "$P" --verge-dir "$V" --confirm "$UNDO_ID"
 
 SOCKET 是从实际内核参数核实的本地 Unix 套接字，START 为发起新连接前的秒级 Unix 时间。只读模式、策略组与当下连接。连接很短时可在用户触发请求时重复采集。只输出各服务域名命中、路径偏离和证据不足的数量。没有新连接、磁盘已变或证据已过期时不能声称通过。先确认服务域名属于当前进程，再逐工具核对，不能靠同域名的其他进程代替。运行连接证据和独立回显是两份证据，无法证明目标服务直接回显了 IP。没有 Unix 套接字时通过客户端连接面板核对。
 
-undo 按最近一次编号恢复。用户后来修改了脚本、活动项改变或备份损坏时拒绝覆盖。撤销后需重载并复查。重复撤销时使用上一次的编号，直到恢复原始脚本。
+verify 的 processes 仅统计识别到的进程。只有源端口的连接归为 unattributed。application 保持 pending，由用户实际操作结果补充。
+
+undo 仅按最近一次编号恢复扩展文件。用户后来修改了脚本、活动项改变或备份损坏时拒绝覆盖。撤销后需重载并复查。重复撤销时使用上一次的编号，直到恢复原始脚本。

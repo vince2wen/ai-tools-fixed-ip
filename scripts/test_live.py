@@ -200,8 +200,7 @@ class Workflow(unittest.TestCase):
         root, slot = self.profile()
         self.base["rules"].insert(0, "DOMAIN-SUFFIX,claude.ai,Keep")
         (slot.parent / "active.yaml").write_text(json.dumps(self.base))
-        with self.assertRaises(live.Stop):
-            live.prepare(self.p, root)
+        self.assertEqual(live.prepare(self.p, root)["report"]["override_indices"], [0])
         self.settings["override_indices"] = [0]
         self.write("settings.json", self.settings)
         self.assertEqual(live.prepare(self.p, root)["report"]["override_indices"], [0])

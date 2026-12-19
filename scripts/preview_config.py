@@ -12,7 +12,7 @@ DOMAINS = {
     },
     "antigravity": {
         "DOMAIN-SUFFIX": ("antigravity.google",),
-        "DOMAIN": ("antigravity.googleapis.com", "cloudcode-pa.googleapis.com"),
+        "DOMAIN": ("antigravity.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"),
     },
     "gemini": {
         "DOMAIN": ("gemini.google.com", "generativelanguage.googleapis.com"),

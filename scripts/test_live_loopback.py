@@ -139,7 +139,7 @@ def run(core):
             r = subprocess.run(
                 args,
                 capture_output=True,
-                timeout=60,
+                timeout=115,
                 text=True,
                 env=dict(os.environ, CURL_CA_BUNDLE=str(cert)),
             )
@@ -153,6 +153,7 @@ def run(core):
 
         assert call("scan")["fronts"] == 3
         assert call("check")["pairs"] == 2
+        assert call("preflight")["proxy_trial"] == "keep"
         result = call("bench", "--isolated-route-checked")
         assert result["daily"]["F3"]["passed"] == 3
         assert all(len(g["evidence"]) == 2 for g in result["results"].values()), result

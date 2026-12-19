@@ -186,11 +186,29 @@ def validate(cat, cfg):
             "front_regions",
             "health_url",
             "subscription_tls",
+            "network",
+            "speed",
+            "keep_routes",
+            "handoff_port",
         },
         "未知设置或模拟数据，拒绝进入真实流程",
     )
     ensure(cfg["groups"] or cfg.get("daily"), "请选择服务")
     ensure(re.fullmatch(r"https://[a-zA-Z0-9.:/_-]+", health_url(cfg)), "健康检测需要 HTTPS 地址")
+    ensure(cfg.get("network", "keep") in ("keep", "migrate"), "请选择保留旧网络或迁移")
+    ensure(cfg.get("speed", "quick") in ("quick", "full"), "测速模式无效")
+    ensure(
+        type(cfg.get("keep_routes", 3)) is int and 3 <= cfg.get("keep_routes", 3) <= 5,
+        "每组每出口保留 3 到 5 条",
+    )
+    if "handoff_port" in cfg:
+        ensure(
+            cfg.get("network") == "migrate"
+            and cfg.get("daily")
+            and type(cfg["handoff_port"]) is int
+            and 0 < cfg["handoff_port"] < 65536,
+            "只有明确迁移日常流量才可替换本地 TUN 转发",
+        )
     requested = cfg.get("subscription_tls", [])
     unique_strings(requested)
     ensure(set(requested) <= cat["fronts"].keys(), "沿用证书设置的前置不存在，请重新清点")
@@ -332,7 +350,11 @@ def rank(cat, cfg, observations):
             row = evidence.get((f, e))
             if row and fresh(batch, row):
                 data["samples"].append(dict(row, versions=[1, 1]))
-    return {name: evaluate(data, group) for name, group in cfg["groups"].items()}
+    results = {name: evaluate(data, group) for name, group in cfg["groups"].items()}
+    for result in results.values():
+        for fs in result["routes"].values():
+            del fs[cfg.get("keep_routes", 3) :]
+    return results
 
 
 def health_url(cfg):
@@ -392,18 +414,6 @@ def measure(folder, cat, cfg, core, repeat, approval=None):
     path = folder / "observations.json"
     cache = load(path) if path.exists() else []
     rows = {(row["front"], row["exit"]): row for row in cache}
-    total = 0
-    for batch in batches(cat, cfg):
-        total += len(batch["pairs"])
-        if not repeat:
-            batch["pairs"] = [
-                [f, e] for f, e in batch["pairs"] if (f, e) not in rows or not fresh(batch, rows[f, e])
-            ]
-        if not batch["pairs"]:
-            continue
-        for item in bench_mihomo.execute(batch, core, 3, allowed_tls=allowed):
-            rows[item["front"], item["exit"]] = record(batch, item)
-        save(path, encode(list(rows.values())))
     daily = {}
     if cfg.get("daily"):
         batch = daily_batch(cat, cfg)
@@ -412,14 +422,75 @@ def measure(folder, cat, cfg, core, repeat, approval=None):
             folder / "daily.json",
             encode(dict(at=int(time.time()), identity=digest(encode(batch)), results=daily)),
         )
-    ensure(total or daily, "无合格组合，请核对同区前置、出口和服务资格")
-    return {**review, "results": rank(cat, cfg, list(rows.values())), "daily": daily}
+    ensure(review["pairs"] or daily, "无合格组合，请核对同区前置、出口和服务资格")
+    limit = cfg.get("keep_routes", 3)
+    full = cfg.get("speed") == "full"
+    tested = 0
+    pending = {}
+    for batch in batches(cat, cfg):
+        e = batch["pairs"][0][1]
+        if e not in pending:
+            pending[e] = dict(batch, pairs=[])
+        pending[e]["pairs"].extend(batch["pairs"])
+    cached = 0
+    if repeat:
+        for batch in pending.values():
+            for pair in batch["pairs"]:
+                rows.pop(tuple(pair), None)
+        save(path, encode(list(rows.values())))
+    for e, batch in pending.items():
+        candidates = []
+        for f, _ in batch["pairs"]:
+            if (f, e) in rows and fresh(batch, rows[f, e]):
+                cached += 1
+            else:
+                candidates.append([f, e])
+
+        def quality(pair):
+            r = daily.get(pair[0], {})
+            return -r.get("passed", 0), r.get("median_ms") or float("inf")
+
+        candidates.sort(key=quality)
+        targets = {t["name"] for t in batch["targets"]}
+        relevant = [name for name, g in cfg["groups"].items() if set(g["services"]) <= targets]
+        while candidates:
+            size = 12
+            if not full and relevant:
+                current = rank(cat, cfg, list(rows.values()))
+                size = max((limit - len(current[n]["routes"].get(e, [])) for n in relevant), default=0)
+                if not size:
+                    break
+            part, candidates = candidates[:size], candidates[size:]
+            for item in bench_mihomo.execute(dict(batch, pairs=part), core, 3, allowed_tls=allowed):
+                rows[item["front"], item["exit"]] = record(batch, item)
+                tested += 1
+            save(path, encode(list(rows.values())))
+    return {
+        **review,
+        "results": rank(cat, cfg, list(rows.values())),
+        "daily": daily,
+        "tested": tested,
+        "cached_pairs": cached,
+        "untested": review["pairs"] - tested - cached,
+    }
+
+
+def service_rules(groups):
+    rules = []
+    for name, g in groups.items():
+        menu = "FixedIP/" + name
+        for service in g["services"]:
+            for kind, domains in DOMAINS[service].items():
+                for domain in domains:
+                    match = kind + "," + domain
+                    rules.extend(["AND,((NETWORK,UDP),(" + match + ")),REJECT", match + "," + menu])
+    return rules
 
 
 def extension(cat, cfg, groups, original=None, overrides=()):
     ensure(not any(g["blocked"] for g in groups.values()), "存在未通过的组，请补测或缩小服务范围")
     health = health_url(cfg)
-    proxies, menus, rules = {}, {}, []
+    proxies, menus = {}, {}
     ns = "FixedIP/"
 
     def upstream(f):
@@ -458,11 +529,7 @@ def extension(cat, cfg, groups, original=None, overrides=()):
         order = [g["selected"]] + [e for e in g["routes"] if e != g["selected"]]
         choices = [choice(e, g["routes"][e]) for e in order]
         menus[menu] = dict(name=menu, type="select", proxies=choices)
-        for service in g["services"]:
-            for kind, domains in DOMAINS[service].items():
-                for domain in domains:
-                    match = kind + "," + domain
-                    rules.extend(["AND,((NETWORK,UDP),(" + match + ")),REJECT", match + "," + menu])
+    rules = service_rules(groups)
     if cfg.get("daily"):
         ensure(original and original not in ("REJECT", "PASS"), "日常优化需要唯一且可用的原兜底")
         paths = [upstream(f) for f in cfg["daily"]]
@@ -483,12 +550,13 @@ def extension(cat, cfg, groups, original=None, overrides=()):
         daily=bool(cfg.get("daily")),
         original=original,
         overrides=list(overrides),
+        handoff=cfg.get("handoff_port"),
     )
     template = read(Path(__file__).with_name("merge.js"))
     return template.replace(b"__FIXED_PAYLOAD__", encode(payload))
 
 
-def expand(base, script):
+def expand(base, script, inspect=False):
     # Execute only our generated function, with input supplied as JSON via stdin.
     runner = """
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
@@ -502,7 +570,11 @@ catch(e) { process.stderr.write(e.message); process.exitCode=1; }
         timeout=10,
         capture_output=True,
     )
+    if inspect and not ret.returncode:
+        return []
     if ret.returncode and re.fullmatch(rb"conflicts=[0-9,]+", ret.stderr):
+        if inspect:
+            return [int(x) for x in ret.stderr.decode().split("=")[1].split(",")]
         raise Stop(
             "已有规则与目标域名重叠，请检查原规则编号 (从 0 起) " + ret.stderr.decode().split("=")[1]
         )
@@ -571,6 +643,88 @@ def journal(folder):
     return load(path) if path.exists() else {}
 
 
+def inspect_base(base, cfg):
+    rules = base.get("rules", [])
+    ensure(
+        base.get("mode", "rule").lower() == "rule"
+        and rules
+        and rules[-1].startswith("MATCH,")
+        and not any(r.startswith("MATCH,") for r in rules[:-1]),
+        "需规则模式和唯一末尾 MATCH",
+    )
+    locals_by_name = {
+        p["name"]: p.get("port")
+        for p in base.get("proxies", [])
+        if p.get("server") in ("localhost", "127.0.0.1", "::1") and p.get("type") in ("http", "socks5")
+    }
+    tun_indices = [i for i, r in enumerate(rules) if re.search(r"IN-TYPE,\s*TUN,", r, re.I)]
+    handoffs = [
+        i
+        for i in tun_indices
+        if rules[i].startswith("IN-TYPE,TUN,") and rules[i].split(",", 2)[2] in locals_by_name
+    ]
+    if "handoff_port" in cfg:
+        ensure(
+            len(handoffs) == 1
+            and tun_indices == handoffs
+            and locals_by_name[rules[handoffs[0]].split(",")[2]] == cfg["handoff_port"],
+            "原本地转发已变或不唯一，保留原网络",
+        )
+    payload = dict(rules=service_rules(cfg["groups"]), proxies=[], groups=[], overrides=[], daily=False)
+    script = read(Path(__file__).with_name("merge.js")).replace(b"__FIXED_PAYLOAD__", encode(payload))
+    conflicts = expand(base, script, inspect=True)
+    tun = base.get("tun") or {}
+    return dict(
+        network=cfg.get("network", "keep"),
+        overlap_indices=conflicts,
+        local_tun_handoffs=handoffs,
+        tun_rules=tun_indices,
+        restricted_tun=bool(tun.get("route-address") or tun.get("route-address-set")),
+        daily_may_bypass=bool(cfg.get("daily") and tun_indices and "handoff_port" not in cfg),
+        replace_local_handoff="handoff_port" in cfg,
+        complex_rules=any(re.search(r"RULE-SET|DOMAIN-REGEX|GEOSITE", r, re.I) for r in rules),
+        changes_tun_routes=False,
+    )
+
+
+def preflight(folder, root):
+    cfg = load(folder / "settings.json")
+    cat = catalog(folder)
+    review = tls_review(cat, cfg)
+    slot, base, _ = profile(root)
+    previous = read(slot)
+    state = journal(folder)
+    ensure(not state or state.get("target") == str(slot), "私有目录属于另一订阅")
+    ensure(empty_script(previous) or state.get("new") == digest(previous), "已有自定义脚本，保留原文件")
+    report = inspect_base(base, cfg)
+    report["previous_selection"] = state.get("selected", {})
+    report["changed_fronts"] = [
+        f
+        for f, old in state.get("fronts", {}).items()
+        if f not in cat["fronts"] or digest(encode(cat["fronts"][f])) != old
+    ]
+    report["missing_exits"] = sorted(set(state.get("selected", {}).values()) - set(cat["exits"]))
+    report["new_fronts"] = sorted(set(cat["fronts"]) - set(state["fronts"])) if "fronts" in state else []
+    report["previous_inventory_known"] = "fronts" in state
+    report["candidate_pairs"] = review["pairs"]
+    report["cached_pairs"] = 0
+    records = folder / "observations.json"
+    if records.exists():
+        cache = {(row["front"], row["exit"]): row for row in load(records)}
+        report["cached_pairs"] = sum(
+            1
+            for batch in batches(cat, cfg)
+            for pair in batch["pairs"]
+            if tuple(pair) in cache and fresh(batch, cache[tuple(pair)])
+        )
+    report["first_pass_limit"] = (
+        sum(min(n, cfg.get("keep_routes", 3)) for n in review["exits"].values())
+        if cfg.get("speed", "quick") == "quick"
+        else review["pairs"]
+    )
+    return report
+
+
 def prepare(folder, root):
     cfg = load(folder / "settings.json")
     cat = catalog(folder)
@@ -586,6 +740,7 @@ def prepare(folder, root):
             (f for f in cfg["daily"] if samples["results"][f]["passed"] >= 2),
             key=lambda f: samples["results"][f]["median_ms"],
         )
+        del cfg["daily"][cfg.get("keep_routes", 3) :]
         ensure(cfg["daily"], "没有通过检测的日常上网节点")
     included = set(cfg.get("daily", []))
     for group in groups.values():
@@ -615,6 +770,8 @@ def prepare(folder, root):
         and all(not r.startswith("MATCH,") for r in rules[:-1]),
         "需规则模式和唯一末尾 MATCH",
     )
+    check = inspect_base(base, cfg)
+    cfg.setdefault("override_indices", check["overlap_indices"])
     default = rules[-1].split(",", 1)[1]
     overrides = [
         rules[i] for i in cfg.get("override_indices", []) if type(i) is int and 0 <= i < len(rules) - 1
@@ -625,6 +782,7 @@ def prepare(folder, root):
     ensure(expand(merged, ext) == merged, "扩展重复运行结果不一致")
     change = digest(encode([str(slot), context, digest(previous), digest(ext), cfg]))[:20]
     return {
+        "fronts": {f: digest(encode(v)) for f, v in cat["fronts"].items()},
         "id": change,
         "slot": slot,
         "old": previous,
@@ -636,6 +794,7 @@ def prepare(folder, root):
             "daily": cfg.get("daily", []),
             "override_indices": cfg.get("override_indices", []),
             "subscription_tls": sorted(included.intersection(cfg.get("subscription_tls", []))),
+            "preflight": check,
             "previous_groups": sorted(state.get("selected", {})),
             "removed_groups": sorted(set(state.get("selected", {})) - set(groups)),
             "undo": state.get("id"),
@@ -680,6 +839,7 @@ def install(folder, root, confirmation, core):
     entry = {
         "id": confirmation,
         "target": str(path),
+        "fronts": plan["fronts"],
         "old": digest(plan["old"]),
         "selected": {name: g["selected"] for name, g in plan["report"]["groups"].items()},
         "new": digest(plan["new"]),
@@ -740,6 +900,7 @@ def runtime_report(plans, proxies, connections, since):
         }
         for service in group["services"]:
             good, wrong, unknown = 0, 0, 0
+            processes = Counter()
             for c in connections:
                 m = c["metadata"]
                 host = m.get("host", "").lower().rstrip(".")
@@ -764,20 +925,33 @@ def runtime_report(plans, proxies, connections, since):
                     or not paths.intersection(chain)
                 ):
                     wrong += 1
-                elif m.get("process") or m.get("sourcePort"):
+                elif m.get("process"):
+                    proc = Path(m["process"]).name.lower().removesuffix(".exe")
+                    processes[
+                        (
+                            proc
+                            if proc in ("codex", "claude", "chatgpt", "antigravity", "gemini")
+                            else "other"
+                        )
+                    ] += 1
                     good += 1
                 else:
                     unknown += 1
-            row["services"][service] = {"matched": good, "unexpected": wrong, "unattributed": unknown}
+            row["services"][service] = {
+                "matched": good,
+                "unexpected": wrong,
+                "unattributed": unknown,
+                "processes": dict(processes),
+                "application": "pending",
+            }
         result[name] = row
     return result
 
 
-def verify(folder, root, socket_path, since):
+def controller(root, socket_path):
     import http.client
     import socket
 
-    ensure(since and 0 < since <= time.time(), "请指定本次真实请求开始前的 Unix 时间")
     ensure(
         socket_path
         and socket_path.is_socket()
@@ -785,8 +959,6 @@ def verify(folder, root, socket_path, since):
         and socket_path.stat().st_uid in (0, os.getuid()),
         "需核实本机内核的 Unix 套接字",
     )
-    plan = prepare(folder, root)
-    ensure(plan["unchanged"], "磁盘方案已变化或尚未写入，无法归属")
     secret = yaml.safe_load(read(root / "clash-verge.yaml")).get("secret", "")
 
     class Controller(http.client.HTTPConnection):
@@ -805,6 +977,14 @@ def verify(folder, root, socket_path, since):
         finally:
             client.close()
 
+    return get
+
+
+def verify(folder, root, socket_path, since):
+    ensure(since and 0 < since <= time.time(), "请指定本次真实请求开始前的 Unix 时间")
+    plan = prepare(folder, root)
+    ensure(plan["unchanged"], "磁盘方案已变化或尚未写入，无法归属")
+    get = controller(root, socket_path)
     ensure(get("/configs")["mode"].lower() == "rule", "内核没有使用规则模式")
     return runtime_report(
         plan["report"]["groups"],
@@ -816,7 +996,9 @@ def verify(folder, root, socket_path, since):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("action", choices=["scan", "check", "bench", "plan", "install", "undo", "verify"])
+    cli.add_argument(
+        "action", choices=["preflight", "scan", "check", "bench", "plan", "install", "undo", "verify"]
+    )
     cli.add_argument("folder", type=Path, help="Private directory outside this repository")
     cli.add_argument("--verge-dir", type=Path)
     cli.add_argument("--core", type=Path)
@@ -850,6 +1032,15 @@ def main():
             cat = catalog(folder)
             if action == "scan":
                 output = summary(cat)
+                if args.verge_dir:
+                    import handover
+
+                    output["system_proxy"] = handover.system()
+                    try:
+                        _, base, _ = profile(args.verge_dir.resolve(strict=True))
+                        output["routing"] = inspect_base(base, {"groups": {}})
+                    except Stop as err:
+                        output["profile_blocker"] = str(err)
             else:
                 cfg = load(folder / "settings.json")
                 if action == "check":
@@ -862,13 +1053,33 @@ def main():
                         args.core and args.core.is_absolute() and args.isolated_route_checked,
                         "先核实前置路由不被现用代理再次接管，再指定内核与隔离检查标记",
                     )
+                    if args.verge_dir:
+                        inspected = preflight(folder, args.verge_dir.resolve(strict=True))
+                        if cfg.get("network") == "migrate":
+                            import handover
+
+                            ensure(
+                                handover.eligibility(handover.system(), cfg, inspected)
+                                == "check-service-and-independent-route",
+                                "当前系统代理或转发无法试切，先核实预检结果；保留现网时使用 keep",
+                            )
+                    elif cfg.get("network") == "migrate":
+                        raise Stop("迁移前请指定 --verge-dir 并核对 preflight")
                     output = measure(
                         folder, cat, cfg, str(args.core), args.repeat, args.accept_subscription_tls
                     )
         else:
             ensure(args.verge_dir, "需要明确指定 Clash Verge 数据目录")
             root = args.verge_dir.resolve(strict=True)
-            if action == "plan":
+            if action == "preflight":
+                import handover
+
+                output = preflight(folder, root)
+                output["system_proxy"] = handover.system()
+                output["proxy_trial"] = handover.eligibility(
+                    output["system_proxy"], load(folder / "settings.json"), output
+                )
+            elif action == "plan":
                 plan = prepare(folder, root)
                 check_core(plan["merged"], args.core, root)
                 output = dict(plan["report"], preview_id=plan["id"])

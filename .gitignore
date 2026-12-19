@@ -44,3 +44,4 @@ observations.json
 change*.json
 daily.json
 operation.lock
+handover*.json
