@@ -1,9 +1,11 @@
 """Benchmark an explicitly selected plan with a disposable Mihomo core (macOS/Linux with lsof)."""
+
 import argparse
 import json
 import os
 import secrets
 import shutil
+import statistics
 import socket
 import subprocess
 import sys
@@ -23,18 +25,41 @@ def build(plan, reserve):
     full = {"local_auth": local_auth, "echo": plan["echo"], "targets": plan["targets"], "pairs": []}
     dns = dict(plan.get("dns", {"enable": False}))
     dns.pop("listen", None)
-    cfg = {"mode": "rule", "allow-lan": False, "tun": {"enable": False}, "dns": dns,
-           "hosts": plan.get("hosts", {}), "proxies": [], "listeners": [], "rules": ["MATCH,REJECT"]}
+    cfg = {
+        "mode": "rule",
+        "allow-lan": False,
+        "tun": {"enable": False},
+        "dns": dns,
+        "hosts": plan.get("hosts", {}),
+        "proxies": [],
+        "listeners": [],
+        "rules": ["MATCH,REJECT"],
+    }
     if plan.get("interface-name"):
         cfg["interface-name"] = plan["interface-name"]
 
     def listener(name):
         port = reserve()
-        cfg["listeners"].append({"name": "in-" + name, "type": "http", "listen": "127.0.0.1",
-                                 "port": port, "users": [auth], "proxy": name})
+        cfg["listeners"].append(
+            {
+                "name": "in-" + name,
+                "type": "http",
+                "listen": "127.0.0.1",
+                "port": port,
+                "users": [auth],
+                "proxy": name,
+            }
+        )
         return port
 
     seen = set()
+    for front_id in plan.get("daily", []):
+        probe_legs.alias(front_id)
+        node = dict(plan["fronts"][front_id]["proxy"], name="front-" + front_id)
+        if node.get("dialer-proxy") or node.get("skip-cert-verify"):
+            raise ValueError("unverified daily node")
+        cfg["proxies"].append(node)
+        legs["fronts"][front_id] = {"listener": listener(node["name"])}
     for index, (front_id, exit_id) in enumerate(plan["pairs"], 1):
         probe_legs.alias(front_id)
         probe_legs.alias(exit_id)
@@ -61,12 +86,19 @@ def build(plan, reserve):
             probe_legs.endpoint({"address": address, "port": proxy["port"]})
         except ValueError:
             address = None
-        legs["exits"][exit_id] = {"address": address, "port": proxy["port"],
-                                  "type": proxy["type"] if not proxy.get("tls") else "tls"}
+        legs["exits"][exit_id] = {
+            "address": address,
+            "port": proxy["port"],
+            "type": proxy["type"] if not proxy.get("tls") else "tls",
+        }
         chain = "pair-%d" % index
         cfg["proxies"].append(dict(proxy, name=chain, **{"dialer-proxy": front_name}))
         full["pairs"].append({"name": chain, "port": listener(chain), "expected": e["expected"]})
-    probe.validate(full)
+    if plan.get("daily"):
+        if plan["pairs"] or not plan["echo"].startswith("https://"):
+            raise ValueError("expected daily-only plan with HTTPS target")
+    else:
+        probe.validate(full)
     return cfg, legs, full
 
 
@@ -75,11 +107,16 @@ def progress(message):
 
 
 def benchmark(plan, full, rounds):
+    records = []
     # Test each candidate once before spending more requests on it.
     total = len(plan["pairs"])
     for index, (pair, (f, e)) in enumerate(zip(full["pairs"], plan["pairs"]), 1):
-        result = {"region": plan["exits"][e]["region"], "front": f, "exit": e,
-                  "targets": [t["name"] for t in full["targets"]]}
+        result = {
+            "region": plan["exits"][e]["region"],
+            "front": f,
+            "exit": e,
+            "targets": [t["name"] for t in full["targets"]],
+        }
         samples = []
         for attempt in range(1, rounds + 1):
             progress(f"整链 {index}/{total} · {result['region']} · {f} → {e} · 第 {attempt}/{rounds} 轮")
@@ -88,14 +125,29 @@ def benchmark(plan, full, rounds):
             if attempt == 1 and sample[0]:
                 break
         result.update(probe.summarize(samples, full["targets"]))
+        rounds_seen = []
+        for error, observations in samples:
+            echo = ("mismatch" if error == "wrong-exit-or-echo" else None) if error else e
+            rounds_seen.append(
+                {
+                    "echo": echo,
+                    "ms": {
+                        name: max(ms, 1) for name, (ms, failure) in observations.items() if not failure
+                    },
+                }
+            )
+        records.append({"front": f, "exit": e, "rounds": rounds_seen})
         print(json.dumps(result), flush=True)
         progress(f"整链已完成 {index}/{total} · {f} → {e} · 通过 {result['ok']}/{result['tries']} 轮")
+
+    return records
 
 
 def execute(plan, core, rounds):
     if not shutil.which("lsof"):
         raise ValueError("listener ownership requires lsof")
     with tempfile.TemporaryDirectory(prefix="ai-fixed-ip-") as work, ExitStack() as held:
+
         def reserve():
             sock = held.enter_context(socket.socket())
             sock.bind(("127.0.0.1", 0))
@@ -111,27 +163,74 @@ def execute(plan, core, rounds):
         if subprocess.run([core, "-t", *args], timeout=20, capture_output=True, env=env).returncode:
             raise RuntimeError("isolated configuration rejected")
         held.close()
-        proc = subprocess.Popen([core, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(
+            [core, *args], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
         try:
             ports = {str(item["port"]) for item in cfg["listeners"]}
             for _ in range(50):
                 if proc.poll() is not None:
                     raise RuntimeError("isolated core stopped")
-                owners = subprocess.run(["lsof", "-nP", "-a", "-p", str(proc.pid), "-iTCP",
-                                         "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True, timeout=5)
-                owned = {s.rsplit(":", 1)[1] for s in owners.stdout.splitlines() if s.startswith("n127.0.0.1:")}
+                owners = subprocess.run(
+                    ["lsof", "-nP", "-a", "-p", str(proc.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                owned = {
+                    s.rsplit(":", 1)[1]
+                    for s in owners.stdout.splitlines()
+                    if s.startswith("n127.0.0.1:")
+                }
                 if ports <= owned:
                     break
-                time.sleep(.1)
+                time.sleep(0.1)
             else:
                 raise RuntimeError("isolated listeners unavailable")
             for port in ports:
-                denied = subprocess.run(["curl", "-q", "-s", "--noproxy", "", "--proxy",
-                                         "http://127.0.0.1:" + port, "--proxy-user", "invalid:invalid",
-                                         "--max-time", "4", "-o", os.devnull, "-w", "%{http_connect}",
-                                         full["echo"]], capture_output=True, env=env)
+                denied = subprocess.run(
+                    [
+                        "curl",
+                        "-q",
+                        "-s",
+                        "--noproxy",
+                        "",
+                        "--proxy",
+                        "http://127.0.0.1:" + port,
+                        "--proxy-user",
+                        "invalid:invalid",
+                        "--max-time",
+                        "4",
+                        "-o",
+                        os.devnull,
+                        "-w",
+                        "%{http_connect}",
+                        full["echo"],
+                    ],
+                    capture_output=True,
+                    env=env,
+                )
                 if denied.stdout not in (b"403", b"407"):
                     raise RuntimeError("isolated listener authentication not verified")
+            if plan.get("daily"):
+                results = {}
+                for f, front in legs["fronts"].items():
+                    times = []
+                    for _ in range(rounds):
+                        try:
+                            status, ms, _, _ = probe.fetch(
+                                front["listener"], full["local_auth"], full["echo"], "GET"
+                            )
+                            if status == 204:
+                                times.append(ms)
+                        except (RuntimeError, subprocess.TimeoutExpired):
+                            pass
+                    results[f] = {
+                        "passed": len(times),
+                        "median_ms": statistics.median(times) if times else None,
+                    }
+                    progress(f"日常上网 {f} · 通过 {len(times)}/{rounds}")
+                return results
             total = len(legs["pairs"])
 
             def start_legs(index, front, exit_id):
@@ -140,7 +239,7 @@ def execute(plan, core, rounds):
 
             for row in probe_legs.run(legs, rounds, on_start=start_legs):
                 print(json.dumps(row), flush=True)
-            benchmark(plan, full, rounds)
+            return benchmark(plan, full, rounds)
         finally:
             proc.terminate()
             try:
@@ -163,5 +262,8 @@ if __name__ == "__main__":
     except RuntimeError as err:
         cli.exit(2, "Benchmark interrupted: %s.\n" % err)
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as err:
-        cli.exit(2, "Benchmark interrupted (%s). Check private plan, dependencies and isolated core.\n"
-                 % type(err).__name__)
+        cli.exit(
+            2,
+            "Benchmark interrupted (%s). Check private plan, dependencies and isolated core.\n"
+            % type(err).__name__,
+        )

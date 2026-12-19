@@ -32,3 +32,15 @@ venv/
 tmp/
 work/
 outputs/
+
+# Private workflow inputs and receipts
+private/
+static.csv
+static-socks5.txt
+regions.json
+nodes.yaml
+settings.json
+observations.json
+change*.json
+daily.json
+operation.lock

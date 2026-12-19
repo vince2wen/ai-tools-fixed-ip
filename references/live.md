@@ -1,0 +1,83 @@
+# 在 Clash Verge Rev 中配置独立出口
+
+以下命令由运行 Skill 的 Agent 执行。默认使用 macOS、Python 3.9+ 及 PyYAML，另需 Node.js、curl、lsof 和已安装的 Mihomo。按实际安装选择解释器。`python3 -c 'import yaml'` 失败时先找已有环境。不要自动安装软件、改权限或改用户的全局环境。
+
+目录变量 `P` 是仓库外独立私有目录，`V` 是该客户端实际数据目录，`CORE` 是核实过的内核绝对路径。不要把示例路径当作发现结果。每个活动项使用不同 P，权限应为 700，材料和记录仅本人访问。日志只保留别名。
+
+## 材料与地区
+
+- `nodes.yaml` 为可信的完整节点定义副本，含 `proxies` 数组。指定文件可直接在私有目录使用。只有活动订阅时，在获得准备材料的权限后把活动节点复制到私有目录。先排除已有链和冲突，按原始位置编号 F1、F2 等。前置副本使用独立名称，保留服务器、端口、认证和 SNI。不会关闭 TLS 校验。
+- `static-socks5.txt` 每行是 IPv4、端口、用户名、密码四段，用冒号分隔。默认接入 IP 就是期望回显 IP。可选 `regions.json` 是按原始行号从 1 编号的数组，例如 `[{"line":1,"region_label":"SG","protocol":"socks5"}]`。可另加 `expected`。地区和协议必须有来源。
+- 或使用 `static.csv`，表头为 `server,port,username,password,expected,protocol,region_label`。支持 socks5 或 http，域名入口要写明预期 IP。两种列表只选一种。重复行合并，同一 IP 多套不同资料需要先选一套。只有日常优化可以不提供静态代理。
+- `scan` 只读本地，输出前置编号与地区、静态出口别名和需要严格验证的副本数。ZZ 为未知地区，先核实再填。地区标签不能证明 IP 是住宅或证明真实出口。
+
+```sh
+python3 -B scripts/live.py scan "$P"
+```
+
+## 准备 settings.json
+
+按实际需求在 P 内生成。以下为结构示例，`.example` 地址故意不能通过实测检查。按用户实际后端替换，不能把示例响应当成官方保证。无其他真实探测依据时停在预览，不虚构数据。
+
+```json
+{
+  "groups": {
+    "openai": {"services":["openai"]},
+    "claude": {"services":["claude"]},
+    "google-ai": {"services":["antigravity","gemini"]},
+    "search": {"services":["search"]}
+  },
+  "regions":["SG","HK"],
+  "approved":{"SG":["openai","claude"],"HK":["antigravity","gemini","search"]},
+  "fronts":["F1","F2","F3"],
+  "daily":["F3"],
+  "cross_region":[],
+  "echo":"https://echo.example/ip",
+  "targets":[
+    {"name":"openai","method":"GET","url":"https://openai.example/models","status":401,"marker":"authentication"},
+    {"name":"claude","method":"GET","url":"https://claude.example/models","status":401,"marker":"authentication"},
+    {"name":"antigravity","method":"GET","url":"https://ag.example/","status":200,"marker":"Antigravity"},
+    {"name":"gemini","method":"GET","url":"https://gemini.example/","status":200,"marker":"Gemini"},
+    {"name":"search","method":"GET","url":"https://search.example/","status":200,"marker":"Google"}
+  ]
+}
+```
+
+服务名必须与 [域名表](../scripts/preview_config.py) 对应，可以只选部分服务。每项只归一个组，组名使用小写英文、数字和连字符。要共用就把多个服务放到一个 services 数组中。`selected` 放在组内，值为 scan 输出的出口别名。更新前读取实际选择并显式写入。缺省按成功率和延迟推荐。外层菜单显示 FixedIP/组名，内层名称包含出口代号与线路标识。
+
+`approved` 只填经过核实的服务资格。没有核实的地区不尝试。香港静态出口即使误填 openai 也会在探测前过滤。香港前置可显式配对其他获准出口。把 `["F3","出口别名"]` 放进 cross_region，必要时用 `front_regions` 对照表修正前置标签。`fronts` 和 `exits` 可缩小测试范围，省略表示全部。`daily` 是明确选定的普通前置。仅优化日常时可以只填 `{"groups":{},"daily":["F1","F2"]}`。
+
+每个选中服务给出一条经过核对的只读请求。用 HTTPS、GET 或 OPTIONS，状态限 200、204、401、403、405，同时要求稳定且特有的响应头或正文标记。403 等只能证明识别到特定响应，地区拒绝页、验证码页、统一拦截页不能当服务成功。响应上限 64 KiB，避免大型首页和重定向。禁止在 URL 中携带账号、令牌或查询参数。echo 仅返回单个 IP。自动测速及日常检测默认使用 https://www.gstatic.com/generate_204 ，可用 `health_url` 指定获准的 HTTPS 204 地址。
+
+## 隔离探测
+
+```sh
+python3 -B scripts/live.py check "$P"
+python3 -B scripts/live.py bench "$P" --core "$CORE" --isolated-route-checked
+```
+
+check 显示配对数和已有缓存的结果。第二条命令会使用真实网络。仅当用户授权、前置服务地址已核实、系统路由确认不再经过生产代理时才能加隔离标志。必要时使用 `interface-name` 绑定已核实的物理出口。该参数会同时用于生成的前置。需要额外 DNS、hosts、外部插件或其他代理链才能复现时，不直接使用简化组合。
+
+每批最多 12 对，每对默认三轮，首轮回显失败时停止该对。先选一个前置和一个出口试通，再扩大范围。分段记录和整链结果逐行输出，最后一行是汇总。每轮先核对回显，再按服务分别测试。回显异常的链保守排除。至少三轮且有三分之二同轮成功才入选。共用时取同轮最慢服务的耗时中位数。每条完整链单独保存观测，24 小时内可复用相同主机、前置、出口、目标和出接口的记录。`--repeat` 强制复测。变更凭据和地区后重新 check。日常节点每次独立验证，仅保留三次中至少两次返回 204 的线路。
+
+## 安装与恢复
+
+```sh
+python3 -B scripts/live.py plan "$P" --verge-dir "$V" --core "$CORE"
+python3 -B scripts/live.py install "$P" --verge-dir "$V" --core "$CORE" --confirm "$PREVIEW_ID"
+```
+
+第一条只计算计划。在 Node 中用内置模板对活动源副本运行两次，确认不会叠加，再以临时目录运行内核 `-t`。校验完整配置可能需要客户端已有的规则集或地理数据，缺失时停止。只支持规则模式、末尾唯一 MATCH、独立且空白或本工具管理的脚本。全局和独立扩展复杂时停止。脚本不会执行用户的自定义 JS。显式目标规则重叠会提示从 0 起的序号。只在核对并获准让新规则优先后，才可把这些编号写入 `override_indices` 重新预览。对正则、规则集和复杂逻辑还需人工核对，不能仅凭脚本判断没有冲突。
+
+第二条仅在用户确认具体影响范围后执行，PREVIEW_ID 取自本次 plan。自动提交只支持 POSIX 独立脚本文件。写前重算输入、创建私有备份、记录 change.json 和本次变更，原子替换当前脚本。扩展脚本和展开配置含明文代理资料，核实客户端目录权限，避免同步到云端。当前订阅不会被替换。前置是本次验证过的独立副本，原订阅节点更新后须重新拷贝材料、探测变化项并重新规划。自动测速不会验证公网 IP 是否一直不变。
+
+`pending-client-reload` 仅表示已写入。保存返回的 undo 编号，在客户端通过已核实的入口重载活动项，检查订阅数、代理页及运行控制器。客户端记忆的选择可能覆盖默认值。配置重载或网络验证失败，撤销本次修改再重载。若程序中断，先读 change.json 和当前脚本摘要，未变时不要重复导入。
+
+```sh
+python3 -B scripts/live.py verify "$P" --verge-dir "$V" --socket "$SOCKET" --since "$START"
+python3 -B scripts/live.py undo "$P" --verge-dir "$V" --confirm "$UNDO_ID"
+```
+
+SOCKET 是从实际内核参数核实的本地 Unix 套接字，START 为发起新连接前的秒级 Unix 时间。只读模式、策略组与当下连接。连接很短时可在用户触发请求时重复采集。只输出各服务域名命中、路径偏离和证据不足的数量。没有新连接、磁盘已变或证据已过期时不能声称通过。先确认服务域名属于当前进程，再逐工具核对，不能靠同域名的其他进程代替。运行连接证据和独立回显是两份证据，无法证明目标服务直接回显了 IP。没有 Unix 套接字时通过客户端连接面板核对。
+
+undo 按最近一次编号恢复。用户后来修改了脚本、活动项改变或备份损坏时拒绝覆盖。撤销后需重载并复查。重复撤销时使用上一次的编号，直到恢复原始脚本。

@@ -31,8 +31,18 @@ class Socks(socketserver.StreamRequestHandler):
     def handle(self):
         try:
             version, methods = self.take(2)
-            assert version == 5 and 0 in self.take(methods)
-            self.wfile.write(b"\x05\x00")
+            assert version == 5
+            offers = self.take(methods)
+            if getattr(self.server, "authenticated", False):
+                assert 2 in offers
+                self.wfile.write(b"\x05\x02")
+                assert self.take(1) == b"\x01"
+                assert self.take(self.take(1)[0]) == b"u"
+                assert self.take(self.take(1)[0]) == b"test-password"
+                self.wfile.write(b"\x01\x00")
+            else:
+                assert 0 in offers
+                self.wfile.write(b"\x05\x00")
             assert self.take(4) == b"\x05\x01\x00\x01"
             address = socket.inet_ntoa(self.take(4))
             port = struct.unpack("!H", self.take(2))[0]
