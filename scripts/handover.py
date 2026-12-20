@@ -15,6 +15,7 @@ from live import ensure, Stop, save, load, encode
 
 PROXIES = {"HTTP": "webproxy", "HTTPS": "securewebproxy", "SOCKS": "socksfirewallproxy"}
 WINDOW = 120
+REHEARSAL = 20
 
 
 def detect(text):
@@ -164,7 +165,18 @@ def probe(port, url, expected, socks=False):
     ensure(code == str(expected).encode(), "代理健康检查失败，保留原网络")
 
 
-def snapshot(folder, root, sock, service):
+def loaded_plan(folder, root, sock, adopt):
+    if not adopt:
+        return live.prepare(folder, root)
+    import migration
+
+    path = folder / "protection.json"
+    ensure(not path.exists() and not path.is_symlink(), "已有重载保护记录，不能按旧版接管")
+    get = live.controller(root, sock)
+    return migration.adopt(folder, root, get("/proxies")["proxies"], get("/rules")["rules"])
+
+
+def snapshot(folder, root, sock, service, adopt=False, rehearse=False):
     client = Mac(service)
     state = system()
     old = state["local_ports"]
@@ -177,17 +189,20 @@ def snapshot(folder, root, sock, service):
     )
     ensure(all(client.read(k) == v for k, v in old.items()), "系统代理与服务设置不一致")
     cfg = load(folder / "settings.json")
-    ensure(cfg.get("network") == "migrate" and cfg.get("daily"), "需明确选择迁移并配置日常线路")
-    protected = load(folder / "protection.json")
-    ensure(
-        protected["status"] == "committed"
-        and protected["root"] == str(root)
-        and protected["socket"] == str(sock)
-        and protected["service"] == service
-        and protected["change"] == live.journal(folder).get("id"),
-        "先完成受保护的扩展重载和验收",
-    )
-    plan = live.prepare(folder, root)
+    if adopt:
+        cfg = dict(cfg, network="migrate")
+    else:
+        ensure(cfg.get("network") == "migrate" and cfg.get("daily"), "需明确选择迁移并配置日常线路")
+        protected = load(folder / "protection.json")
+        ensure(
+            protected["status"] == "committed"
+            and protected["root"] == str(root)
+            and protected["socket"] == str(sock)
+            and protected["service"] == service
+            and protected["change"] == live.journal(folder).get("id"),
+            "先完成受保护的扩展重载和验收",
+        )
+    plan = loaded_plan(folder, root, sock, adopt)
     ensure(
         eligibility(state, cfg, plan["report"]["preflight"]) == "check-service-and-independent-route",
         "系统代理或转发不符合试切要求",
@@ -216,16 +231,20 @@ def snapshot(folder, root, sock, service):
         "运行菜单与计划不符",
     )
     target = next(t for t in cfg["targets"] if t["name"] == "openai")
-    key = live.digest(encode([str(folder), str(root), str(sock), plan["id"], service, old, port]))[:20]
+    key = live.digest(
+        encode([str(folder), str(root), str(sock), plan["id"], service, old, port, adopt, rehearse])
+    )[:20]
     return dict(
         id=key,
+        adopt=adopt,
+        rehearse=rehearse,
         service=service,
         old=old,
         new=dict.fromkeys(old, port),
         url=live.health_url(cfg),
         target=target,
         plan=plan["id"],
-        window=WINDOW,
+        window=REHEARSAL if rehearse else WINDOW,
     )
 
 
@@ -245,7 +264,15 @@ def record(folder, info, status):
     save(folder / "handover.json", encode(dict(info, status=status)))
 
 
-def run_guard(folder, root, sock, service, confirmation):
+def audit(folder, root, sock, info):
+    import migration
+
+    plan = loaded_plan(folder, root, sock, info["adopt"])
+    ensure(plan["id"] == info["plan"] and plan["unchanged"], "审查期间配置变化")
+    return migration.audit(folder, root, sock, info["service"], plan, info["new"]["HTTPS"])
+
+
+def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=False):
     import fcntl
 
     fd = os.open(folder / "operation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -257,17 +284,22 @@ def run_guard(folder, root, sock, service, confirmation):
                 load(prior).get("status") in {"committed", "restored", "blocked"},
                 "存在未完成的试切，先检查状态并恢复",
             )
-        info = snapshot(folder, root, sock, service)
+        info = snapshot(folder, root, sock, service, adopt, rehearse)
         ensure(info["id"] == confirmation, "系统或活动配置变更，请重新预览")
         info.update(pid=os.getpid(), trial_id=secrets.token_hex(10), socket=str(sock), root=str(root))
         report = lambda status: record(folder, info, status)
         report("checking")
         client = Mac(service)
         try:
+            info["route"] = audit(folder, root, sock, info)
             check_path(info, info["old"])
             check_path(info, info["new"])
-            ensure(snapshot(folder, root, sock, service)["id"] == confirmation, "试切前系统代理已变化")
-        except Exception:
+            ensure(
+                snapshot(folder, root, sock, service, adopt, rehearse)["id"] == confirmation,
+                "试切前系统代理已变化",
+            )
+        except Exception as exc:
+            info["reason"] = str(exc) if isinstance(exc, Stop) else type(exc).__name__
             report("blocked")
             raise
         report("armed")
@@ -279,6 +311,8 @@ def run_guard(folder, root, sock, service, confirmation):
                 try:
                     if system() != dict(local_ports=info["old"], external=[], pac=False):
                         state = "manual-recovery"
+                    else:
+                        check_path(info, info["old"])
                 except Exception:
                     state = "manual-recovery"
             report(state)
@@ -287,6 +321,15 @@ def run_guard(folder, root, sock, service, confirmation):
             for _ in range(10):
                 if system() == dict(local_ports=info["new"], pac=False, external=[]):
                     check_path(info, info["new"])
+                    if "since" in info:
+                        response = load(folder / "handover-response.json")
+                        ensure(
+                            not rehearse
+                            and response.get("action") == "finish"
+                            and response.get("trial_id") == info["trial_id"]
+                            and response.get("reply_received") is True,
+                            "验收已取消",
+                        )
                     return all(client.read(k) == v for k, v in info["new"].items())
                 time.sleep(0.2)
             return False
@@ -298,16 +341,28 @@ def run_guard(folder, root, sock, service, confirmation):
             answer = load(p)
             if answer.get("trial_id") != info["trial_id"]:
                 return False
+            if rehearse and answer["action"] == "finish":
+                return False
             ensure(answer["action"] == "finish", "请求回退")
+            ensure(answer.get("reply_received") is True, "尚未核实 Codex 回复")
+            ensure(audit(folder, root, sock, info) == info["route"], "试切期间出站接口变化")
+            ensure(load(p) == answer, "验收已取消")
             return True
 
-        trial(client, info["old"], info["new"], healthy, accepted, progress)
+        try:
+            trial(client, info["old"], info["new"], healthy, accepted, progress, info["window"])
+        except Exception as exc:
+            saved = load(prior)
+            if saved.get("trial_id") == info["trial_id"]:
+                saved["reason"] = str(exc) if isinstance(exc, Stop) else type(exc).__name__
+                save(prior, encode(saved))
+            raise
 
 
 def finish(folder, info):
     root = Path(info["root"])
     sock = Path(info["socket"])
-    plan = live.prepare(folder, root)
+    plan = loaded_plan(folder, root, sock, info.get("adopt", False))
     ensure(plan["unchanged"] and plan["id"] == info["plan"], "配置发生变化")
     get = live.controller(root, sock)
     port = info["new"]["HTTPS"]
@@ -332,7 +387,7 @@ def finish(folder, info):
     )
 
 
-def guard_entry(folder, root, sock, service, confirmation):
+def guard_entry(folder, root, sock, service, confirmation, adopt, rehearse):
     import signal
 
     def interrupt(*_):
@@ -340,18 +395,23 @@ def guard_entry(folder, root, sock, service, confirmation):
 
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    run_guard(folder, root, sock, service, confirmation)
+    run_guard(folder, root, sock, service, confirmation, adopt == "1", rehearse == "1")
 
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    cli.add_argument("action", choices=["preview", "start", "status", "finish", "cancel", "restore"])
+    cli.add_argument(
+        "action", choices=["preview", "audit", "start", "status", "finish", "cancel", "restore"]
+    )
     cli.add_argument("folder", type=Path)
     cli.add_argument("--verge-dir", type=Path)
     cli.add_argument("--socket", type=Path)
     cli.add_argument("--service")
     cli.add_argument("--confirm")
-    cli.add_argument("--independent-route-checked", action="store_true")
+    cli.add_argument("--independent-route-checked", action="store_true", help=argparse.SUPPRESS)
+    cli.add_argument("--adopt", action="store_true", help="只复用已核实的旧版扩展，不重载或覆盖")
+    cli.add_argument("--rehearse", action="store_true", help="只演练回滚，不能提交")
+    cli.add_argument("--reply-received", action="store_true", help="已核实当前 Codex 新请求收到有效回复")
     args = cli.parse_args()
     os.umask(0o077)
     try:
@@ -364,18 +424,29 @@ def main():
             "请使用私有目录",
         )
         action = args.action
-        if action in ("start", "preview"):
+        ensure(
+            not args.rehearse or action in ("start", "preview", "audit"),
+            "演练参数只用于预览、探测和启动",
+        )
+        if action in ("start", "preview", "audit"):
             ensure(
                 args.verge_dir and args.socket and args.service,
                 "请指定已核实的客户端、控制套接字与网络服务",
             )
             root = args.verge_dir.resolve(strict=True)
             sock = args.socket.absolute()
-            info = snapshot(folder, root, sock, args.service)
+            info = snapshot(folder, root, sock, args.service, args.adopt, args.rehearse)
+            if action == "audit":
+                info["route"] = audit(folder, root, sock, info)
+                ensure(
+                    snapshot(folder, root, sock, args.service, args.adopt, args.rehearse)["id"]
+                    == info["id"],
+                    "验收期间网络已变化",
+                )
             if action == "start":
                 ensure(
-                    args.independent_route_checked and args.confirm == info["id"],
-                    "先验证独立路由并确认预览编号",
+                    args.confirm == info["id"],
+                    "请确认预览编号",
                 )
                 # Run in a fresh session. The worker alone owns all writes and timeout handling.
                 code = "import sys;from pathlib import Path;from handover import guard_entry;guard_entry(*map(Path,sys.argv[1:4]),*sys.argv[4:])"
@@ -391,6 +462,8 @@ def main():
                         str(sock),
                         args.service,
                         args.confirm,
+                        "1" if args.adopt else "0",
+                        "1" if args.rehearse else "0",
                     ],
                     cwd=Path(__file__).resolve().parent,
                     start_new_session=True,
@@ -415,22 +488,54 @@ def main():
                         ensure(load(folder / "handover.json") == info, "试切记录改变，请重新核对")
                         check_path(info, info["old"])
                         failed = restore(Mac(info["service"]), info["old"], info["new"])
-                        info["status"] = "manual-recovery" if failed else "restored"
+                        try:
+                            ensure(
+                                not failed
+                                and system() == dict(local_ports=info["old"], external=[], pac=False),
+                                "恢复后端口不符",
+                            )
+                            check_path(info, info["old"])
+                            info["status"] = "restored"
+                        except Exception:
+                            info["status"] = "manual-recovery"
                         record(folder, info, info["status"])
                 else:
                     ensure(info["status"] == "trial", "当前没有等待验收的试切")
                     if action == "finish":
+                        ensure(
+                            not info.get("rehearse") and args.reply_received,
+                            "演练不可提交，正式试切需核实 Codex 已回复",
+                        )
                         finish(folder, info)
                     save(
                         folder / "handover-response.json",
-                        encode({"action": action, "trial_id": args.confirm}),
+                        encode(
+                            {
+                                "action": action,
+                                "trial_id": args.confirm,
+                                "reply_received": action == "finish" and args.reply_received,
+                            }
+                        ),
                     )
                     info["status"] = "request-sent"
         print(
             json.dumps(
                 {
                     k: info[k]
-                    for k in ("status", "trial_id", "id", "old", "new", "window", "since", "pid")
+                    for k in (
+                        "status",
+                        "trial_id",
+                        "id",
+                        "old",
+                        "new",
+                        "window",
+                        "since",
+                        "pid",
+                        "adopt",
+                        "rehearse",
+                        "route",
+                        "reason",
+                    )
                     if k in info
                 }
             )

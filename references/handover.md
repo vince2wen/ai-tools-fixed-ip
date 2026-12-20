@@ -4,14 +4,36 @@
 
 ## 先判断能否试切
 
-需要本机 Codex、已核实的 Clash Verge Rev 数据目录 V、该内核的 Unix 控制套接字 SOCKET、独立私有目录 P 和当前网络服务 SERVICE。按[真实流程](live.md)选择 network 为 migrate，配置 OpenAI 和日常节点。在测速前检查 preflight 的 proxy_trial。
+需要本机 Codex、已核实的 Clash Verge Rev 数据目录 V、该内核的 Unix 控制套接字 SOCKET、独立私有目录 P 和当前网络服务 SERVICE。新安装按[真实流程](live.md)选择 network 为 migrate，配置 OpenAI 和日常节点。在测速前检查 preflight 的 proxy_trial。
 
 - 仅支持同一 127.0.0.1 端口的已启用 HTTP 和 HTTPS，可同时有相同端口的 SOCKS。必须无认证、无 PAC、无自动发现，并有权限通过 networksetup 读写和恢复原服务。管理策略、VPN 强制接管、网络服务不明确、路由冲突或无法观察 Codex 进程时保留原网络。
 - 核实原网络服务和有效代理一致。记录局域网、DNS 和普通网页对照。确认能在本地终端恢复旧代理，并确认执行环境允许独立子进程存活。不能保证时不试切。
-- 先完成[受保护的扩展安装与重载](protection.md)，核对本次 committed 状态和网络服务相符。旧版只有文件安装记录时无法直接试切。独立检查 Clash 混合端口正在监听，策略组、实际出口和新连接正确。核对前置的物理路由、TUN 例外和代理链，确认新入口无须再经过旧代理。直接指定端口能访问网页也可能经过旧代理，证据不足时禁止添加独立路由标志。
+- 新安装先完成[受保护的扩展安装与重载](protection.md)，核对 committed 和网络服务。已有旧版安装时看下节。两种情况都要核对实际出口和应用，检查 TUN 例外及其他强制接管。不能确认时保留原网络。
 - 若要改写原 TUN 转发，先确认不会中断控制连接且能独立恢复，单独列出实际影响。脚本只改明确匹配的规则，TUN 网段和开关保持原状。默认保留旧转发。
 
-## 预览与开始
+## 已经装过旧版时
+
+如果原目录有 `change.json`、`settings.json` 和完整材料，却从未产生 `protection.json`，可以在 preview、audit、start 三个命令里都加 `--adopt`。此选择只允许复用已运行的 v2 分流进行端口迁移。保留原订阅、扩展、手选出口和旧设置，无需把 network 改为 migrate。不会执行旧脚本、重载内核或补造安装记录。
+
+程序检查活动脚本路径和摘要，从脚本读取分组及节点数据，使用原材料重新计算并核对，检查运行文件、内核菜单及服务规则。只接受已有 OpenAI 和日常策略的兼容配置。保留原证书设置，联网前告知用户涉及的订阅证书例外和凭据风险，确认授权仍适用。接管不能延长旧测速的有效期，过期的公网 IP 回显要另行复测。若材料缺失、配置有冲突或已有待恢复记录，先停下核实。不要删除记录来强制接管。
+
+## 只检查或限时演练
+
+以下是旧版接管示例。新安装去掉 `--adopt`。preview 只读本机。audit 在获准后通过新入口对每个服务和日常健康地址做 TLS 握手，不发模型请求，不切系统代理。start 自带同一检查，无需重复执行 audit。
+
+```sh
+python3 -B scripts/handover.py audit "$P" --adopt --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
+python3 -B scripts/handover.py preview "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
+# 用户已同意短时切换，ID 取自带 --rehearse 的预览
+python3 -B scripts/handover.py start "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --confirm "$ID"
+python3 -B scripts/handover.py status "$P"
+```
+
+演练真实修改端口，窗口为 20 秒，禁止提交。确认同一进程先进入 trial 再显示 restored，并复核三项代理和实际联网。若没有进入 trial，不能仅凭 restored 判断切换成功。演练编号不能用于正式迁移。
+
+程序用连接的源端口、入口和域名核对策略链，并用 nettop 对照同一内核进程到前置的 TCP 收发字节。只支持能识别主网卡的 macOS 网络服务、可见的 Verge Mihomo 进程、443 端口的目标和公网 IPv4 前置。观察到的是本次选中线路在物理网卡上的活动。复用连接、同一端点上的并行流量可能影响归因。没有验证全部备选、DNS 或关闭旧 VPN 后的行为。无法观察时停止，不允许手动标记跳过。
+
+## 正式预览与开始
 
 ```sh
 python3 -B scripts/handover.py preview "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
@@ -20,7 +42,7 @@ python3 -B scripts/handover.py preview "$P" --verge-dir "$V" --socket "$SOCKET" 
 预览不改系统。核对 old、new、服务、120 秒窗口和恢复限制。只有用户明确同意这些变更，且旧 VPN 会继续工作，才使用本次 id 运行以下命令。检查会通过新旧入口访问已认可的健康地址和无凭据 OpenAI 目标。
 
 ```sh
-python3 -B scripts/handover.py start "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --confirm "$ID" --independent-route-checked
+python3 -B scripts/handover.py start "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --confirm "$ID"
 python3 -B scripts/handover.py status "$P"
 ```
 
@@ -31,11 +53,11 @@ launch-requested 只表示发起了本地进程。用 PID 和 id 核对本次记
 trial 后让用户在本机 Codex 正常发起新请求，核对实际回复、普通网络、局域网和 DNS。取 status 的 trial_id 作为 TRIAL，在新连接仍可见时运行 finish。要主动放弃则改用 cancel，二者只选一个。
 
 ```sh
-python3 -B scripts/handover.py finish "$P" --confirm "$TRIAL"
+python3 -B scripts/handover.py finish "$P" --confirm "$TRIAL" --reply-received
 python3 -B scripts/handover.py status "$P"
 ```
 
-必须同时看到计划内的 OpenAI 出口、Codex 进程、新端口和试切后的连接时间。缺少证据不提交，不要靠强制断线制造新连接。request-sent 仅代表收到请求，重新检查 status。独立进程复核新路径后才写 committed。无回应、超时、健康检查失败或 cancel 时，尝试恢复仍属于本次改动的端口。120 秒为验收窗口，系统命令、探测和恢复另需时间。第三方改动保留，manual-recovery 需要人工核对。restored 后也要检查实际联网。
+只有用户确实收到新回复时才传 `--reply-received`。该标记是人工确认，程序无法读取对话。必须同时看到计划内的 OpenAI 出口、Codex 进程、新端口和试切后的连接时间。缺少证据不提交，不要靠强制断线制造新连接。request-sent 仅代表收到请求，重新检查 status。独立进程复核新路径后才写 committed。无回应、超时、健康检查失败或 cancel 时，尝试恢复仍属于本次改动的端口。120 秒为验收窗口，系统命令、探测和恢复另需时间。第三方改动保留，manual-recovery 需要人工核对。restored 后也要检查实际联网。
 
 如需在本地终端撤销，使用以下命令。仍在 trial 选 cancel。独立进程已结束，且用户确认需要恢复时，先保证旧客户端工作，再用 restore。最后复核 status、系统代理和真实请求。
 

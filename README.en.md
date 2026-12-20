@@ -16,7 +16,7 @@ For a real setup, ask your agent to inspect local materials and show a plan befo
 
 ## Existing VPN
 
-Keep the current VPN running. Inspect system proxies and existing TUN forwarding before measuring. Quick mode seeks three passing paths per group and exit, expanding on demand. Full mode tests all approved pairs. The experimental [macOS proxy trial](references/handover.md) requires an explicit migration request and a new Codex connection. An independent local process attempts to restore the previous local proxy ports on timeout. It does not stop VPN clients, expand TUN routes or restore DNS. Live system switching remains unverified.
+Keep the current VPN running. Inspect system proxies and existing TUN forwarding before measuring. Quick mode seeks three passing paths per group and exit, expanding on demand. Full mode tests all approved pairs. The experimental [macOS proxy trial](references/handover.md) requires an explicit migration request and a new Codex connection. An independent local process attempts to restore the previous local proxy ports on timeout. It does not stop VPN clients, expand TUN routes or restore DNS. Use --adopt for a compatible legacy v2 installation with its original journal. The audit command checks active paths without switching. A --rehearse trial changes real proxy ports for a 20-second window and always attempts rollback. A permanent switch requires a verified Codex reply.
 
 ## Support and limits
 
