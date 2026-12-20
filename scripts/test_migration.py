@@ -233,3 +233,53 @@ class Migration(unittest.TestCase):
             self.assertEqual(client.ports, NEW)
             self.assertEqual(live.load(self.p / "handover.json")["status"], "committed")
             self.assertTrue(live.load(self.p / "handover-response.json")["reply_received"])
+
+    def test_same_exit_and_front_checked_once_without_cache_or_disclosure(self):
+        from unittest.mock import patch
+
+        cfg = live.load(self.p / "settings.json")
+        e = self.groups["openai"]["selected"]
+        observed = {"openai": ("F1", e), "claude": ("F1", e)}
+        proxies = migration.indexed(self.runtime["proxies"])
+        with patch.object(live.bench_mihomo, "execute", return_value=["matched"]) as run:
+            result = migration.check_exits(self.p, cfg, proxies, observed, "/test/core")
+            self.assertEqual(result, {"openai": "matched", "claude": "matched"})
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0]["pairs"], [["F1", e]])
+            self.assertEqual(run.call_args.args[0]["interface-name"], "en0")
+            self.assertTrue(run.call_args.kwargs["echo_only"])
+            run.return_value = ["mismatch"]
+            self.assertEqual(
+                migration.check_exits(self.p, cfg, proxies, observed, "/test/core")["openai"], "mismatch"
+            )
+            proxies["FixedIP/Front/F1"]["password"] = "changed"
+            with self.assertRaises(live.Stop):
+                migration.check_exits(self.p, cfg, proxies, observed, "/test/core")
+            self.assertEqual(run.call_count, 2)
+
+    def test_wrong_ip_stops_before_switch(self):
+        from unittest.mock import patch
+        from test_handover import OLD, Sim
+        import handover as h
+
+        client = Sim()
+        api = {
+            "/rules": {"rules": self.rules},
+            "/proxies": {"proxies": self.menus},
+            "/configs": {"mode": "rule", "mixed-port": 7897},
+        }
+        with patch.object(h, "Mac", return_value=client), patch.object(
+            h, "system", return_value=dict(local_ports=OLD, external=[], pac=False)
+        ), patch.object(live, "controller", return_value=api.get), patch.object(
+            migration,
+            "audit",
+            return_value=dict(device="en0", verified=["openai", "daily"], exits={"openai": "mismatch"}),
+        ), patch.object(
+            h, "check_path"
+        ) as check:
+            key = h.snapshot(self.p, self.root, "sock", "Wi-Fi", True, False, "/test/core")["id"]
+            with self.assertRaises(live.Stop):
+                h.run_guard(self.p, self.root, "sock", "Wi-Fi", key, True, False, "/test/core")
+            self.assertEqual(client.ports, OLD)
+            self.assertEqual(live.load(self.p / "handover.json")["status"], "blocked")
+            check.assert_not_called()

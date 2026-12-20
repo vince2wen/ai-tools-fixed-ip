@@ -155,7 +155,7 @@ def benchmark(plan, full, rounds):
     return records
 
 
-def execute(plan, core, rounds, *, allowed_tls=()):
+def execute(plan, core, rounds, *, allowed_tls=(), echo_only=False):
     if not shutil.which("lsof"):
         raise ValueError("listener ownership requires lsof")
     with tempfile.TemporaryDirectory(prefix="ai-fixed-ip-") as work, ExitStack() as held:
@@ -224,6 +224,16 @@ def execute(plan, core, rounds, *, allowed_tls=()):
                 )
                 if denied.stdout not in (b"403", b"407"):
                     raise RuntimeError("isolated listener authentication not verified")
+            if echo_only:
+
+                def verify(pair):
+                    error = probe.check_echo(full, pair, probe.fetch)
+                    if not error:
+                        return "matched"
+                    return "mismatch" if error == "wrong-exit-or-echo" else "unavailable"
+
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    return list(pool.map(verify, full["pairs"]))
             if plan.get("daily"):
 
                 def daily_test(item):

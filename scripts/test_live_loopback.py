@@ -15,6 +15,8 @@ import tempfile
 from http.server import ThreadingHTTPServer
 
 import live
+import migration
+from unittest.mock import patch
 from test_bench_mihomo import Echo, Socks, Server, serve
 
 
@@ -224,12 +226,12 @@ def run(core):
         strict = call("bench", *flags)
         assert all(g["blocked"] for g in strict["results"].values())
         assert not strict["daily"]["F1"]["passed"]
-        cfg["subscription_tls"] = ["F1"]
+        cfg["subscription_tls"] = "original"
         save_case()
         token = call("check")["tls_review_id"]
         call("bench", *flags, rejected=True)
         call("bench", *flags, "--accept-subscription-tls", "wrong", rejected=True)
-        result = call("bench", *flags, "--accept-subscription-tls", token)
+        result = call("bench", *flags, "--review-id", token)
         assert all(g["selected"] for g in result["results"].values()), result
         assert result["daily"]["F1"]["passed"] == 3
         plan = call("plan")
@@ -238,6 +240,15 @@ def run(core):
         assert '"skip-cert-verify":true' in slot.read_text()
         live.undo(folder, root, receipt["undo"])
         assert slot.read_text() == "// original"
+        active = live.prepare(folder, root)["merged"]
+        proxies = migration.indexed(active["proxies"])
+        observed = {name: ("F1", group["selected"]) for name, group in result["results"].items()}
+        with patch.dict(os.environ, CURL_CA_BUNDLE=str(cert)):
+            assert migration.check_exits(folder, cfg, proxies, observed, core) == {
+                "openai": "matched",
+                "claude": "matched",
+            }
+            print("Same-chain isolated IP verification OK")
         del cfg["subscription_tls"]
         node["fingerprint"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
         save_case()

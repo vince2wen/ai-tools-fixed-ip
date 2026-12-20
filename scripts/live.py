@@ -168,6 +168,21 @@ def summary(catalog):
     }
 
 
+def inherited_fronts(cat, cfg, active=None):
+    """Resolve only source exceptions. Older plans retain their exact allowlist."""
+    requested = cfg.get("subscription_tls", [])
+    if requested == "original":
+        return sorted(
+            name
+            for name, front in cat["fronts"].items()
+            if (active is None or name in active)
+            and front["strict_copy"]
+            and not front["proxy"].get("fingerprint")
+        )
+    unique_strings(requested)
+    return sorted(requested)
+
+
 def validate(cat, cfg):
     ensure(
         set(cfg)
@@ -209,8 +224,7 @@ def validate(cat, cfg):
             and 0 < cfg["handoff_port"] < 65536,
             "只有明确迁移日常流量才可替换本地 TUN 转发",
         )
-    requested = cfg.get("subscription_tls", [])
-    unique_strings(requested)
+    requested = inherited_fronts(cat, cfg)
     ensure(set(requested) <= cat["fronts"].keys(), "沿用证书设置的前置不存在，请重新清点")
     for alias, front in cat["fronts"].items():
         proxy = front["proxy"]
@@ -378,7 +392,7 @@ def daily_batch(cat, cfg):
 def tls_review(cat, cfg):
     pairs = [pair for batch in batches(cat, cfg) for pair in batch["pairs"]]
     active = {f for f, _ in pairs} | set(cfg.get("daily", []))
-    requested = sorted(cfg.get("subscription_tls", []))
+    requested = inherited_fronts(cat, cfg, active)
     ensure(set(requested) <= active, "沿用订阅设置的前置必须在本次实际测速范围内")
     report = {
         "pairs": len(pairs),
@@ -400,7 +414,7 @@ def tls_review(cat, cfg):
             {e: cat["exits"][e] for f, e in pairs if f in requested},
         ]
         report["tls_review_id"] = digest(encode(scope))[:20]
-        report["warning"] = "这些前置跳过身份校验，可能遭冒充并暴露静态代理凭据"
+
     return report
 
 
@@ -409,7 +423,7 @@ def measure(folder, cat, cfg, core, repeat, approval=None):
     allowed = set(review["subscription_tls"])
     ensure(
         approval == review.get("tls_review_id"),
-        "请先 check 并说明前置冒充和凭据泄露风险，明确同意后用本次编号 --accept-subscription-tls",
+        "请重新运行 check 后使用本次检查编号 --review-id（兼容 --accept-subscription-tls）",
     )
     path = folder / "observations.json"
     cache = load(path) if path.exists() else []
@@ -793,7 +807,7 @@ def prepare(folder, root):
             "groups": groups,
             "daily": cfg.get("daily", []),
             "override_indices": cfg.get("override_indices", []),
-            "subscription_tls": sorted(included.intersection(cfg.get("subscription_tls", []))),
+            "subscription_tls": sorted(included.intersection(inherited_fronts(cat, cfg))),
             "preflight": check,
             "previous_groups": sorted(state.get("selected", {})),
             "removed_groups": sorted(set(state.get("selected", {})) - set(groups)),
@@ -1018,8 +1032,9 @@ def main():
     cli.add_argument("--isolated-route-checked", action="store_true")
     cli.add_argument(
         "--accept-subscription-tls",
+        "--review-id",
         metavar="TLS_REVIEW_ID",
-        help="Explicit consent to reuse reviewed upstream TLS exceptions during bench",
+        help="Bind the benchmark to the reviewed selection from check",
     )
     cli.add_argument("--repeat", action="store_true")
     cli.add_argument("--socket", type=Path)

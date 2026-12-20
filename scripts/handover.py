@@ -176,7 +176,7 @@ def loaded_plan(folder, root, sock, adopt):
     return migration.adopt(folder, root, get("/proxies")["proxies"], get("/rules")["rules"])
 
 
-def snapshot(folder, root, sock, service, adopt=False, rehearse=False):
+def snapshot(folder, root, sock, service, adopt=False, rehearse=False, core=None):
     client = Mac(service)
     state = system()
     old = state["local_ports"]
@@ -232,12 +232,15 @@ def snapshot(folder, root, sock, service, adopt=False, rehearse=False):
     )
     target = next(t for t in cfg["targets"] if t["name"] == "openai")
     key = live.digest(
-        encode([str(folder), str(root), str(sock), plan["id"], service, old, port, adopt, rehearse])
+        encode(
+            [str(folder), str(root), str(sock), plan["id"], service, old, port, adopt, rehearse, core]
+        )
     )[:20]
     return dict(
         id=key,
         adopt=adopt,
         rehearse=rehearse,
+        core=core,
         service=service,
         old=old,
         new=dict.fromkeys(old, port),
@@ -269,10 +272,10 @@ def audit(folder, root, sock, info):
 
     plan = loaded_plan(folder, root, sock, info["adopt"])
     ensure(plan["id"] == info["plan"] and plan["unchanged"], "审查期间配置变化")
-    return migration.audit(folder, root, sock, info["service"], plan, info["new"]["HTTPS"])
+    return migration.audit(folder, root, sock, info["service"], plan, info["new"]["HTTPS"], info["core"])
 
 
-def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=False):
+def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=False, core=None):
     import fcntl
 
     fd = os.open(folder / "operation.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -284,7 +287,7 @@ def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=F
                 load(prior).get("status") in {"committed", "restored", "blocked"},
                 "存在未完成的试切，先检查状态并恢复",
             )
-        info = snapshot(folder, root, sock, service, adopt, rehearse)
+        info = snapshot(folder, root, sock, service, adopt, rehearse, core)
         ensure(info["id"] == confirmation, "系统或活动配置变更，请重新预览")
         info.update(pid=os.getpid(), trial_id=secrets.token_hex(10), socket=str(sock), root=str(root))
         report = lambda status: record(folder, info, status)
@@ -292,10 +295,18 @@ def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=F
         client = Mac(service)
         try:
             info["route"] = audit(folder, root, sock, info)
+            if core:
+                exits = info["route"].get("exits", {})
+                ensure(
+                    exits
+                    and set(exits) == set(info["route"]["verified"]) - {"daily"}
+                    and all(v == "matched" for v in exits.values()),
+                    "部分固定 IP 未核对通过，保留当前网络",
+                )
             check_path(info, info["old"])
             check_path(info, info["new"])
             ensure(
-                snapshot(folder, root, sock, service, adopt, rehearse)["id"] == confirmation,
+                snapshot(folder, root, sock, service, adopt, rehearse, core)["id"] == confirmation,
                 "试切前系统代理已变化",
             )
         except Exception as exc:
@@ -387,7 +398,7 @@ def finish(folder, info):
     )
 
 
-def guard_entry(folder, root, sock, service, confirmation, adopt, rehearse):
+def guard_entry(folder, root, sock, service, confirmation, adopt, rehearse, core):
     import signal
 
     def interrupt(*_):
@@ -395,7 +406,7 @@ def guard_entry(folder, root, sock, service, confirmation, adopt, rehearse):
 
     signal.signal(signal.SIGTERM, interrupt)
     signal.signal(signal.SIGHUP, signal.SIG_IGN)
-    run_guard(folder, root, sock, service, confirmation, adopt == "1", rehearse == "1")
+    run_guard(folder, root, sock, service, confirmation, adopt == "1", rehearse == "1", core)
 
 
 def main():
@@ -407,6 +418,7 @@ def main():
     cli.add_argument("--verge-dir", type=Path)
     cli.add_argument("--socket", type=Path)
     cli.add_argument("--service")
+    cli.add_argument("--core", help="已核实的 Mihomo 绝对路径，使用相同线路核对固定 IP")
     cli.add_argument("--confirm")
     cli.add_argument("--independent-route-checked", action="store_true", help=argparse.SUPPRESS)
     cli.add_argument("--adopt", action="store_true", help="只复用已核实的旧版扩展，不重载或覆盖")
@@ -435,11 +447,22 @@ def main():
             )
             root = args.verge_dir.resolve(strict=True)
             sock = args.socket.absolute()
-            info = snapshot(folder, root, sock, args.service, args.adopt, args.rehearse)
+            if args.core:
+                ensure(
+                    Path(args.core).is_absolute()
+                    and Path(args.core).is_file()
+                    and os.access(args.core, os.X_OK),
+                    "需要可执行的 Mihomo 绝对路径",
+                )
+            if action == "start":
+                ensure(args.core, "试切前需指定 --core 核对固定 IP")
+            info = snapshot(folder, root, sock, args.service, args.adopt, args.rehearse, args.core)
             if action == "audit":
                 info["route"] = audit(folder, root, sock, info)
                 ensure(
-                    snapshot(folder, root, sock, args.service, args.adopt, args.rehearse)["id"]
+                    snapshot(folder, root, sock, args.service, args.adopt, args.rehearse, args.core)[
+                        "id"
+                    ]
                     == info["id"],
                     "验收期间网络已变化",
                 )
@@ -464,6 +487,7 @@ def main():
                         args.confirm,
                         "1" if args.adopt else "0",
                         "1" if args.rehearse else "0",
+                        args.core,
                     ],
                     cwd=Path(__file__).resolve().parent,
                     start_new_session=True,

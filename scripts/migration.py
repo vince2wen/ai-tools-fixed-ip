@@ -256,7 +256,34 @@ def tunnel(stack, ctx, port, host):
     return conn.sock.getsockname()[1]
 
 
-def audit(folder, root, sock, service, plan, port):
+def check_exits(folder, cfg, proxies, observed, core):
+    """Replay only the exact front/exit pairs seen during this audit."""
+    cat = live.catalog(folder)
+    eligible = {tuple(pair) for batch in live.batches(cat, cfg) for pair in batch["pairs"]}
+    pairs = list(dict.fromkeys(observed.values()))
+    ensure(pairs and set(pairs) <= eligible, "当前线路与所选范围不一致，未发起检查")
+    for f, e in pairs:
+        name = NS + "Front/" + f
+        front = dict(cat["fronts"][f]["proxy"], name=name)
+        if cfg.get("interface-name"):
+            front["interface-name"] = cfg["interface-name"]
+        chain = NS + e + "/" + f
+        exit_node = dict(cat["exits"][e]["proxy"], name=chain, **{"dialer-proxy": name})
+        ensure(
+            proxies.get(name) == front and proxies.get(chain) == exit_node,
+            "原材料与正在使用的线路不一致，未发起检查",
+        )
+    batch = dict(cat, pairs=[list(p) for p in pairs], echo=cfg["echo"], targets=cfg["targets"])
+    if cfg.get("interface-name"):
+        batch["interface-name"] = cfg["interface-name"]
+    inherited = live.inherited_fronts(cat, cfg)
+    allowed = {f for f, _ in pairs if f in inherited}
+    statuses = live.bench_mihomo.execute(batch, core, 1, allowed_tls=allowed, echo_only=True)
+    results = dict(zip(pairs, statuses))
+    return {service: results[pair] for service, pair in observed.items()}
+
+
+def audit(folder, root, sock, service, plan, port, core=None):
     """Correlate a live TLS handshake with a policy and TCP traffic on the primary NIC."""
     from contextlib import ExitStack
     import ipaddress
@@ -274,6 +301,7 @@ def audit(folder, root, sock, service, plan, port):
     tests.append(("Daily", "daily", urlsplit(live.health_url(cfg)).hostname))
     ctx = ssl.create_default_context()
     results = []
+    observed = {}
     for name, service_name, host in tests:
         with ExitStack() as stack:
             before = traffic(pid)
@@ -301,6 +329,12 @@ def audit(folder, root, sock, service, plan, port):
                 raise live.Stop("自动验证暂需 IPv4 前置地址")
             ensure(ip.is_global and not ip.is_multicast, "前置不是公网 IPv4，无法核实独立连接")
             require_progress(before, traffic(pid), str(ip) + ":" + str(proxy["port"]), device)
+            if name != "Daily":
+                observed[service_name] = (front.split("/")[-1], groups[name]["selected"])
             results.append(service_name)
     ensure(machine(service, sock) == (device, pid), "验收期间网卡或进程变化")
-    return dict(device=device, verified=results)
+    report = dict(device=device, verified=results)
+    if core:
+        report["exits"] = check_exits(folder, cfg, proxies, observed, core)
+        ensure(machine(service, sock) == (device, pid), "验收期间网卡或进程变化")
+    return report

@@ -6,10 +6,10 @@
 
 ## 材料与地区
 
-- `nodes.yaml` 为可信的完整节点定义副本，含 `proxies` 数组。指定文件可直接在私有目录使用。只有活动订阅时，在获得准备材料的权限后把活动节点复制到私有目录。先排除已有链和冲突，按原始位置编号 F1、F2 等。前置副本使用独立名称，保留服务器、端口、认证和 SNI。默认严格校验，前置例外见下文。
+- `nodes.yaml` 为可信的完整节点定义副本，含 `proxies` 数组。指定文件可直接在私有目录使用。只有活动订阅时，在获得准备材料的权限后把活动节点复制到私有目录。先排除已有链和冲突，按原始位置编号 F1、F2 等。前置副本使用独立名称，保留服务器、端口、认证和 SNI。按下文复用原节点设置。
 - `static-socks5.txt` 每行是 IPv4、端口、用户名、密码四段，用冒号分隔。默认接入 IP 就是期望回显 IP。可选 `regions.json` 是按原始行号从 1 编号的数组，例如 `[{"line":1,"region_label":"SG","protocol":"socks5"}]`。可另加 `expected`。地区和协议必须有来源。
 - 或使用 `static.csv`，表头为 `server,port,username,password,expected,protocol,region_label`。支持 socks5 或 http，域名入口要写明预期 IP。两种列表只选一种。重复行合并，同一 IP 多套不同资料需要先选一套。只有日常优化可以不提供静态代理。
-- `scan` 只读本地，输出前置编号与地区、静态出口别名和需要严格验证的副本数。ZZ 为未知地区，先核实再填。地区标签不能证明 IP 是住宅或证明真实出口。
+- `scan` 只读本地，输出前置编号与地区、静态出口别名和内部检查信息。ZZ 为未知地区，先核实再填。地区标签不能证明 IP 是住宅或证明真实出口。
 
 ```sh
 python3 -B scripts/live.py scan "$P" --verge-dir "$V"
@@ -24,6 +24,7 @@ scan 可不指定客户端，指定 V 时增加本地系统代理和活动订阅
 ```json
 {
   "network":"keep",
+  "subscription_tls":"original",
   "speed":"quick",
   "keep_routes":3,
   "groups": {
@@ -66,25 +67,20 @@ python3 -B scripts/live.py preflight "$P" --verge-dir "$V"
 - 明确选择 migrate 时，先读[系统代理试切](handover.md)。若存在唯一一条 IN-TYPE,TUN 转发到已核实的本地 HTTP 或 SOCKS5 代理，可以在预览中设置 handoff_port 为其整数端口，把该规则目标改到 FixedIP/Daily。仅适用于已选日常优化的迁移方案。保留其余规则和 TUN 网段，端口或规则不符时停止。写入授权必须覆盖这条规则的变化。不能确认独立恢复时不安装这项变化。
 - speed 默认 quick，keep_routes 可填 3 到 5。每个服务组、每个出口先凑足该数量的合格线路。开启日常优化时先按普通前置健康率和延迟排序，否则按指定顺序。数量不足继续补测，直到满足或穷尽。first_pass_limit 是冷启动首批预计组合上限，candidate_pairs 是全部范围。full 测所有获准组合，仍只安装排名靠前的线路。日常菜单也最多保留 keep_routes 个前置。快速模式不能保证找到全局最快线路。
 
-## 前置证书选择
+## 复用节点设置与隔离探测
 
-先选软件和地区，再运行 `check`。不主动向节点发送证书探测。用 `front_count` 报告参与本次测速的不同前置数，`pairs` 为整链组合数。只有 `subscription_tls_candidates` 内的别名可选 A，包含本次选入的日常节点。以下授权仅涉及前置，静态代理定义和目标 HTTPS 验证保持不变。
+以下由 Agent 在后台处理。新建方案按上方模板写入 `"subscription_tls":"original"`。只继承已选节点原本的设置。原本校验身份的节点继续校验，原有指纹照常验证。失败时不可改成跳过验证。静态代理和目标 HTTPS 的校验保持不变。原订阅跳过身份验证时仍存在前置被冒充、静态代理凭据泄露的风险。仅使用用户认可的可信材料，不能将授权扩大到陌生来源。
 
-- **C 严格校验**为默认。省略 `subscription_tls`。从其他模式切回时删除这个字段并重新检查。失效线路不能挤掉其他可用线路。
-- **B 证书指纹**。在私有副本中为对应 AnyTLS 节点设置 `fingerprint`，使用独立可信来源提供的 64 位十六进制 SHA-256 叶证书指纹。保留原 SNI，不能用 `client-fingerprint` 代替。已有指纹时先核实，禁止自动覆盖。叶证书指纹只验证证书匹配，换证时需重新核实。参见 [Mihomo TLS 说明](https://wiki.metacubex.one/config/proxies/tls/)。指纹不匹配时不得自动退回 A。
-- **A 沿用订阅**。先说明前置可能被冒充，静态代理凭据可能泄露。明确同意后，才在本次私有 settings.json 加入例如 `"subscription_tls":["F1","F3"]`，只列用户接受且本次选中的别名。仅原本为布尔值 `skip-cert-verify: true` 且无指纹的前置可用。原节点及其他前置不变。再次执行 `check`，核实输出的范围，取 `tls_review_id` 作为下方 TLS_ID。此时用下面的命令代替常规 bench，仍需获准测速并确认路由隔离。
-
-```sh
-python3 -B scripts/live.py bench "$P" --verge-dir "$V" --core "$CORE" --isolated-route-checked --accept-subscription-tls "$TLS_ID"
-```
-
-编号绑定本机、所选配置、相关前置及出口。改变范围或节点后重新 check，新增风险需重新征得同意。不能只凭旧文件认定已经同意。若先小样本后扩大，在已同意范围内同步调整前置列表和例外列表。测速缓存按实际校验参数区分。plan 中的 `subscription_tls` 只列实际将写入扩展的例外。需在写入前说明重载后的长期影响并单独确认。修改 settings.json 不会改变已经安装的扩展，恢复严格校验需重新规划并应用，或撤销。
-
-## 隔离探测
+旧版 settings.json 保持原样。已有数组只允许其列出的节点沿用原例外，字段缺失或空数组继续严格校验。不要批量更新旧设置，不因某项失败让用户提供指纹。先排查是否用了不同的线路或不同的参数。
 
 ```sh
 python3 -B scripts/live.py check "$P"
-python3 -B scripts/live.py bench "$P" --verge-dir "$V" --core "$CORE" --isolated-route-checked
+```
+
+对已获准的范围，读取 check 输出里的 `tls_review_id`，存在时作为 REVIEW 传入下方命令，不存在时去掉最后的 `--review-id "$REVIEW"`。编号绑定本机和本次选定的材料，材料变化重新检查。不要把编号展示给用户。
+
+```sh
+python3 -B scripts/live.py bench "$P" --verge-dir "$V" --core "$CORE" --isolated-route-checked --review-id "$REVIEW"
 ```
 
 check 显示配对数和已有缓存的结果。第二条命令会使用真实网络。仅当用户授权、前置服务地址已核实、系统路由确认不再经过生产代理时才能加隔离标志。必要时使用 `interface-name` 绑定已核实的物理出口。该参数会同时用于生成的前置。需要额外 DNS、hosts、外部插件或其他代理链才能复现时，不直接使用简化组合。

@@ -51,19 +51,30 @@ def fetch(port, auth, url, method):
     return int(status), round(1000 * float(elapsed)), headers, body
 
 
-def measure_round(m, p, request):
-    args = p["port"], m["local_auth"]
+def check_echo(m, p, request):
     try:
-        status, _, _, body = request(*args, m["echo"], "GET")
-        if status != 200 or ipaddress.ip_address(body.strip().decode()) != ipaddress.ip_address(p["expected"]):
-            return "wrong-exit-or-echo", {}
+        status, _, _, body = request(p["port"], m["local_auth"], m["echo"], "GET")
+        if status != 200:
+            return "echo:unavailable"
+        actual = ipaddress.ip_address(body.strip().decode())
+        if actual != ipaddress.ip_address(p["expected"]):
+            return "wrong-exit-or-echo"
     except (ValueError, UnicodeError):
-        return "wrong-exit-or-echo", {}
+        return "echo:invalid"
     except RuntimeError as exc:
-        return "echo:" + str(exc), {}
+        return "echo:" + str(exc)
     except subprocess.TimeoutExpired:
-        return "echo:timeout", {}
+        return "echo:timeout"
+    return None
 
+
+def measure_round(m, p, request):
+    error = check_echo(m, p, request)
+    if error in ("echo:unavailable", "echo:invalid"):
+        return "wrong-exit-or-echo", {}
+    if error:
+        return error, {}
+    args = p["port"], m["local_auth"]
     targets = {}
     for target in m["targets"]:
         try:

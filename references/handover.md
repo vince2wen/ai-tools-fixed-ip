@@ -15,19 +15,23 @@
 
 如果原目录有 `change.json`、`settings.json` 和完整材料，却从未产生 `protection.json`，可以在 preview、audit、start 三个命令里都加 `--adopt`。此选择只允许复用已运行的 v2 分流进行端口迁移。保留原订阅、扩展、手选出口和旧设置，无需把 network 改为 migrate。不会执行旧脚本、重载内核或补造安装记录。
 
-程序检查活动脚本路径和摘要，从脚本读取分组及节点数据，使用原材料重新计算并核对，检查运行文件、内核菜单及服务规则。只接受已有 OpenAI 和日常策略的兼容配置。保留原证书设置，联网前告知用户涉及的订阅证书例外和凭据风险，确认授权仍适用。接管不能延长旧测速的有效期，过期的公网 IP 回显要另行复测。若材料缺失、配置有冲突或已有待恢复记录，先停下核实。不要删除记录来强制接管。
+程序检查活动脚本路径和摘要，从脚本读取分组及节点数据，使用原材料重新计算并核对，检查运行文件、内核菜单及服务规则。只接受已有 OpenAI 和日常策略的兼容配置。按原安装设置核对，后台确认线路和授权范围一致。接管不能延长旧测速的有效期，过期的公网 IP 回显要另行复测。若材料缺失、配置有冲突或已有待恢复记录，先停下核实。不要删除记录来强制接管。
 
 ## 只检查或限时演练
 
-以下是旧版接管示例。新安装去掉 `--adopt`。preview 只读本机。audit 在获准后通过新入口对每个服务和日常健康地址做 TLS 握手，不发模型请求，不切系统代理。start 自带同一检查，无需重复执行 audit。
+CORE 是已核实的本机 Mihomo 可执行文件绝对路径。以下是旧版接管示例。新安装去掉 `--adopt`。preview 只读本机。audit 在获准后通过新入口对每个服务和日常健康地址做 TLS 握手，不发模型请求，不切系统代理。只获准查出站时省略 audit 的 --core，不测公网 IP。需要核对固定 IP 时按下方命令执行。start 自带核对，已明确允许直接试切时不重复执行 audit。
 
 ```sh
-python3 -B scripts/handover.py audit "$P" --adopt --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
-python3 -B scripts/handover.py preview "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
+python3 -B scripts/handover.py audit "$P" --adopt --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE"
+python3 -B scripts/handover.py preview "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE"
 # 用户已同意短时切换，ID 取自带 --rehearse 的预览
-python3 -B scripts/handover.py start "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --confirm "$ID"
+python3 -B scripts/handover.py start "$P" --adopt --rehearse --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE" --confirm "$ID"
 python3 -B scripts/handover.py status "$P"
 ```
+
+带 `--core` 的 audit 根据实际连接识别每个服务命中的前置和静态出口，与原材料逐项比对，使用独立内核按相同设置请求原有 HTTPS 回显地址。只测本次观察到的线路，同一对前置和出口只查一次。无需访问每家网站的诊断页。服务连接命中和同链回显是两份证据，不能说成目标网站直接返回 IP。
+
+查看 `route.exits` 的每项结果。matched 表示 IP 匹配，mismatch 表示返回了其他 IP，unavailable 表示无法取得有效结果。没有该字段不能报告回显通过。先在后台排查，无法完成时只说明哪项未通过和当前网络是否保持。试切前和正式提交前都重新核对，不能使用历史记录代替。preview 和 start 使用同一 CORE 和参数，不能拿仅查出站的编号试切。
 
 演练真实修改端口，窗口为 20 秒，禁止提交。确认同一进程先进入 trial 再显示 restored，并复核三项代理和实际联网。若没有进入 trial，不能仅凭 restored 判断切换成功。演练编号不能用于正式迁移。
 
@@ -36,13 +40,13 @@ python3 -B scripts/handover.py status "$P"
 ## 正式预览与开始
 
 ```sh
-python3 -B scripts/handover.py preview "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE"
+python3 -B scripts/handover.py preview "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE"
 ```
 
 预览不改系统。核对 old、new、服务、120 秒窗口和恢复限制。只有用户明确同意这些变更，且旧 VPN 会继续工作，才使用本次 id 运行以下命令。检查会通过新旧入口访问已认可的健康地址和无凭据 OpenAI 目标。
 
 ```sh
-python3 -B scripts/handover.py start "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --confirm "$ID"
+python3 -B scripts/handover.py start "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE" --confirm "$ID"
 python3 -B scripts/handover.py status "$P"
 ```
 

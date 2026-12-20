@@ -300,3 +300,37 @@ class Workflow(unittest.TestCase):
         self.settings.update(fronts=["F1"], subscription_tls=["F2"])
         with self.assertRaises(live.Stop):
             live.tls_review(cat, self.settings)
+
+    def test_original_settings_follow_active_nodes_only(self):
+        first = self.base["proxies"][0]
+        self.base["proxies"].extend(
+            [
+                dict(first, name="strict", **{"skip-cert-verify": False}),
+                dict(first, name="pinned", fingerprint="ab" * 32),
+                dict(first, name="unused"),
+            ]
+        )
+        self.write("nodes.yaml", self.base)
+        self.settings.update(
+            subscription_tls="original",
+            fronts=["F1", "F2", "F3"],
+            front_regions={"F2": "SG", "F3": "SG", "F4": "SG"},
+        )
+        cat = live.catalog(self.p)
+        review = live.tls_review(cat, self.settings)
+        self.assertEqual(review["subscription_tls"], ["F1"])
+        self.assertNotIn("warning", review)
+        batch = next(live.batches(cat, self.settings))
+        cfg, _, _ = live.bench_mihomo.build(
+            batch, iter(range(20000, 20100)).__next__, allowed_tls=review["subscription_tls"]
+        )
+        nodes = {n["name"]: n for n in cfg["proxies"]}
+        self.assertIs(nodes["front-F1"]["skip-cert-verify"], True)
+        self.assertIs(nodes["front-F2"]["skip-cert-verify"], False)
+        self.assertEqual(nodes["front-F3"]["fingerprint"], "ab" * 32)
+        self.assertIs(nodes["front-F3"]["skip-cert-verify"], False)
+        self.assertNotIn("front-F4", nodes)
+        root, _ = self.profile()
+        plan = live.prepare(self.p, root)
+        self.assertEqual(plan["report"]["subscription_tls"], ["F1"])
+        self.assertTrue(plan["merged"]["proxies"][4]["skip-cert-verify"])
