@@ -370,7 +370,111 @@ def run_guard(folder, root, sock, service, confirmation, adopt=False, rehearse=F
             raise
 
 
-def finish(folder, info):
+def codex_parent():
+    """Only a local Codex tool invocation can use the automatic reply check."""
+    pid = os.getppid()
+    try:
+        for _ in range(16):
+            if pid <= 1:
+                break
+            row = subprocess.check_output(
+                ["/bin/ps", "-p", str(pid), "-o", "ppid=,comm="],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=2,
+            ).strip()
+            parent, command = row.split(None, 1)
+            if Path(command).name.lower() == "codex":
+                return pid
+            pid = int(parent)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    return None
+
+
+def can_check_reply():
+    pid = codex_parent()
+    if not pid:
+        return False
+    try:
+        rows = subprocess.check_output(
+            ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-u", str(os.getuid()), "-d", "cwd", "-Fpc"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+        return "ccodex" in rows.lower().splitlines()
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def codex_sockets(port):
+    """Match client sockets only, never the reverse socket owned by the proxy."""
+    try:
+        rows = subprocess.check_output(
+            [
+                "/usr/sbin/lsof",
+                "-nP",
+                "-a",
+                "-u",
+                str(os.getuid()),
+                "-iTCP:" + str(port),
+                "-sTCP:ESTABLISHED",
+                "-Fpcn",
+            ],
+            text=True,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    owners = {}
+    pid, command = None, ""
+    for line in rows.splitlines():
+        if line.startswith("p"):
+            pid, command = line[1:], ""
+        elif line.startswith("c"):
+            command = line[1:].lower()
+        elif command == "codex" and pid and pid.isdigit():
+            match = re.fullmatch(r"n127\.0\.0\.1:(\d+)->127\.0\.0\.1:" + str(port), line)
+            if match:
+                owners[int(match[1])] = int(pid)
+    return owners
+
+
+def owner(metadata, sockets):
+    if (
+        metadata.get("network") == "tcp"
+        and metadata.get("sourceIP") == "127.0.0.1"
+        and metadata.get("inboundIP") in (None, "", "127.0.0.1")
+        and str(metadata.get("sourcePort", "")).isdigit()
+    ):
+        return sockets.get(int(metadata["sourcePort"]))
+
+
+def challenge(folder, info):
+    ensure(info["status"] == "trial" and not info.get("rehearse"), "仅正式试切可核对新回复")
+    pid = codex_parent()
+    ensure(pid, "无法识别当前本机 Codex，请用本次实际回复验收")
+    get = live.controller(Path(info["root"]), Path(info["socket"]))
+    baseline = {
+        c["id"]: [c["upload"], c["download"]]
+        for c in get("/connections")["connections"] or []
+        if c.get("id") and str(c["metadata"].get("inboundPort")) == str(info["new"]["HTTPS"])
+    }
+    code = secrets.token_hex(12)
+    save(
+        folder / "handover-challenge.json",
+        encode(
+            dict(
+                trial_id=info["trial_id"], pid=pid, baseline=baseline, digest=live.digest(code.encode())
+            )
+        ),
+    )
+    return code
+
+
+def finish(folder, info, reply_code=None):
     root = Path(info["root"])
     sock = Path(info["socket"])
     plan = loaded_plan(folder, root, sock, info.get("adopt", False))
@@ -384,8 +488,38 @@ def finish(folder, info):
         for c in get("/connections")["connections"] or []
         if str(c["metadata"].get("inboundPort")) == str(port)
     ]
+    proof = None
+    if reply_code is not None:
+        proof = load(folder / "handover-challenge.json")
+        ensure(
+            proof["trial_id"] == info["trial_id"]
+            and proof["pid"] == codex_parent()
+            and proof["digest"] == live.digest(reply_code.encode()),
+            "本次对话验收不匹配，未提交",
+        )
+    sockets = (
+        codex_sockets(port) if proof or any(not c["metadata"].get("process") for c in conns) else {}
+    )
+    checked = []
+    for c in conns:
+        m = c["metadata"]
+        pid = owner(m, sockets)
+        if pid and not m.get("process"):
+            m = dict(m, process="codex")
+        if proof:
+            up, down = proof["baseline"].get(c.get("id"), (0, 0))
+            # Keep wrong-route evidence visible even if it cannot prove a reply.
+            if not (
+                pid == proof["pid"]
+                and c.get("id")
+                and m.get("host", "").lower().rstrip(".") in ("chatgpt.com", "api.openai.com")
+                and c.get("upload", 0) > up
+                and c.get("download", 0) > down
+            ):
+                m = dict(m, process="")
+        checked.append(dict(c, metadata=m))
     result = live.runtime_report(
-        plan["report"]["groups"], get("/proxies")["proxies"], conns, info["since"]
+        plan["report"]["groups"], get("/proxies")["proxies"], checked, info["since"]
     )
     ensure(
         any(
@@ -412,7 +546,8 @@ def guard_entry(folder, root, sock, service, confirmation, adopt, rehearse, core
 def main():
     cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     cli.add_argument(
-        "action", choices=["preview", "audit", "start", "status", "finish", "cancel", "restore"]
+        "action",
+        choices=["preview", "audit", "start", "status", "challenge", "finish", "cancel", "restore"],
     )
     cli.add_argument("folder", type=Path)
     cli.add_argument("--verge-dir", type=Path)
@@ -423,7 +558,11 @@ def main():
     cli.add_argument("--independent-route-checked", action="store_true", help=argparse.SUPPRESS)
     cli.add_argument("--adopt", action="store_true", help="只复用已核实的旧版扩展，不重载或覆盖")
     cli.add_argument("--rehearse", action="store_true", help="只演练回滚，不能提交")
-    cli.add_argument("--reply-received", action="store_true", help="已核实当前 Codex 新请求收到有效回复")
+    reply = cli.add_mutually_exclusive_group()
+    reply.add_argument("--reply-code", help="当前 Codex 在下一次工具调用中返回本次检查码")
+    reply.add_argument(
+        "--reply-received", action="store_true", help="已核实当前 Codex 新请求收到有效回复"
+    )
     args = cli.parse_args()
     os.umask(0o077)
     try:
@@ -457,6 +596,8 @@ def main():
             if action == "start":
                 ensure(args.core, "试切前需指定 --core 核对固定 IP")
             info = snapshot(folder, root, sock, args.service, args.adopt, args.rehearse, args.core)
+            if action == "preview" and not args.rehearse:
+                info["reply_check"] = "current-codex" if can_check_reply() else "manual"
             if action == "audit":
                 info["route"] = audit(folder, root, sock, info)
                 ensure(
@@ -501,6 +642,9 @@ def main():
             info = load(folder / "handover.json")
             if action != "status":
                 ensure(args.confirm == info["trial_id"], "试切编号不符")
+                if action == "challenge":
+                    print(json.dumps({"reply_code": challenge(folder, info)}))
+                    return
                 if action == "restore":
                     import fcntl
 
@@ -527,17 +671,17 @@ def main():
                     ensure(info["status"] == "trial", "当前没有等待验收的试切")
                     if action == "finish":
                         ensure(
-                            not info.get("rehearse") and args.reply_received,
+                            not info.get("rehearse") and (args.reply_received or args.reply_code),
                             "演练不可提交，正式试切需核实 Codex 已回复",
                         )
-                        finish(folder, info)
+                        finish(folder, info, args.reply_code)
                     save(
                         folder / "handover-response.json",
                         encode(
                             {
                                 "action": action,
                                 "trial_id": args.confirm,
-                                "reply_received": action == "finish" and args.reply_received,
+                                "reply_received": action == "finish",
                             }
                         ),
                     )
@@ -558,6 +702,7 @@ def main():
                         "adopt",
                         "rehearse",
                         "route",
+                        "reply_check",
                         "reason",
                     )
                     if k in info

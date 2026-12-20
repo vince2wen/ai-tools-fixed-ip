@@ -43,7 +43,7 @@ python3 -B scripts/handover.py status "$P"
 python3 -B scripts/handover.py preview "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE"
 ```
 
-预览不改系统。核对 old、new、服务、120 秒窗口和恢复限制。只有用户明确同意这些变更，且旧 VPN 会继续工作，才使用本次 id 运行以下命令。检查会通过新旧入口访问已认可的健康地址和无凭据 OpenAI 目标。
+预览不改系统。核对 old、new、服务、120 秒窗口和恢复限制。reply_check 为 current-codex 时已能识别发起命令的本机 Codex 进程，正式试切优先自动验收。为 manual 时，提前说明需要一次实际回复。若 Clash 和 macOS 都无法识别应用，先停止，不要让用户反复测试或修改 Clash 设置。只有用户明确同意这些变更，且旧 VPN 会继续工作，才使用本次 id 运行以下命令。检查会通过新旧入口访问已认可的健康地址和无凭据 OpenAI 目标。
 
 ```sh
 python3 -B scripts/handover.py start "$P" --verge-dir "$V" --socket "$SOCKET" --service "$SERVICE" --core "$CORE" --confirm "$ID"
@@ -54,14 +54,26 @@ launch-requested 只表示发起了本地进程。用 PID 和 id 核对本次记
 
 ## 观察新请求，再决定保留或恢复
 
-trial 后让用户在本机 Codex 正常发起新请求，核对实际回复、普通网络、局域网和 DNS。取 status 的 trial_id 作为 TRIAL，在新连接仍可见时运行 finish。要主动放弃则改用 cancel，二者只选一个。
+只在已授权正式迁移且 status 为 trial 时执行。核对普通上网、局域网和 DNS，取本次 trial_id 作为 TRIAL。优先在当前本机 Codex 对话中完成以下两次独立工具调用。不要打开新对话、代发额外的模型测试请求或要求用户抄写检查码。
+
+第一步单独运行，必须把结果返回给当前模型。
 
 ```sh
-python3 -B scripts/handover.py finish "$P" --confirm "$TRIAL" --reply-received
+python3 -B scripts/handover.py challenge "$P" --confirm "$TRIAL"
+```
+
+模型读到结果后，在下一次工具调用中把返回的 reply_code 原样替换下方占位符。禁止用脚本、管道、变量或预先排队的命令自动转交检查码。这样才能检验当前对话在试切后还能接收工具结果并生成下一步操作。
+
+```sh
+python3 -B scripts/handover.py finish "$P" --confirm "$TRIAL" --reply-code "<本次检查码>"
 python3 -B scripts/handover.py status "$P"
 ```
 
-只有用户确实收到新回复时才传 `--reply-received`。该标记是人工确认，程序无法读取对话。必须同时看到计划内的 OpenAI 出口、Codex 进程、新端口和试切后的连接时间。缺少证据不提交，不要靠强制断线制造新连接。request-sent 仅代表收到请求，重新检查 status。独立进程复核新路径后才写 committed。无回应、超时、健康检查失败或 cancel 时，尝试恢复仍属于本次改动的端口。120 秒为验收窗口，系统命令、探测和恢复另需时间。第三方改动保留，manual-recovery 需要人工核对。restored 后也要检查实际联网。
+程序要求同一次试切、同一 Codex 进程、试切后通过新端口和计划出口建立的 OpenAI 连接，并且检查码生成后该连接有新的双向传输。Clash 未标明应用时，用 macOS 看到的本机 TCP 两端地址和端口匹配进程。只看网页、健康检查或有流量都不够。自动验收检验对话能继续，不读取消息内容，也不能证明用户已看到界面上的文字。若另有并行对话导致无法区分请求，改用实际回复验收。
+
+仅在自动核对不可用或证据不足、且仍能识别新线路时，请用户在当前对话做一次简短回复测试。用户已证实本次切换后收到新回复时，直接用 `finish "$P" --confirm "$TRIAL" --reply-received`，不能沿用之前试切的确认。仍须核实 Codex 新连接。无证据时不要强制断线或反复询问。要放弃用 cancel。
+
+request-sent 仅代表收到请求，重新检查 status。独立进程复核新路径后才写 committed。无回应、超时、健康检查失败或 cancel 时，尝试恢复仍属于本次改动的端口。120 秒为验收窗口，系统命令、探测和恢复另需时间。第三方改动保留，manual-recovery 需要人工核对。restored 后也要检查实际联网。
 
 如需在本地终端撤销，使用以下命令。仍在 trial 选 cancel。独立进程已结束，且用户确认需要恢复时，先保证旧客户端工作，再用 restore。最后复核 status、系统代理和真实请求。
 

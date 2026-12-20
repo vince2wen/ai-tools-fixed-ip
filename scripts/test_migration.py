@@ -181,6 +181,12 @@ class Migration(unittest.TestCase):
             self.assertEqual(client.ports, OLD)
 
     def test_formal_trial_requires_reply_and_new_codex_connection(self):
+        self.formal_trial(automatic=False)
+
+    def test_formal_trial_accepts_current_codex_round_trip_without_manual_flag(self):
+        self.formal_trial(automatic=True)
+
+    def formal_trial(self, automatic):
         import handover as h
         from unittest.mock import patch
         from test_handover import NEW, Sim
@@ -205,13 +211,31 @@ class Migration(unittest.TestCase):
             ), patch.object(h.sys, "argv", args):
                 with self.assertRaises(SystemExit):
                     h.main()
-                args.append("--reply-received")
+                if automatic:
+                    args[1] = "challenge"
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        h.main()
+                    args[1] = "finish"
+                    args.extend(["--reply-code", h.json.loads(output.getvalue())["reply_code"]])
+                else:
+                    args.append("--reply-received")
                 with self.assertRaises(SystemExit):
                     h.main()
                 connections.append(
                     dict(
                         start=datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        metadata=dict(host="api.openai.com", process="Codex", inboundPort=7897),
+                        id="new",
+                        upload=1024,
+                        download=2048,
+                        metadata=dict(
+                            host="api.openai.com",
+                            process="" if automatic else "Codex",
+                            inboundPort=7897,
+                            sourceIP="127.0.0.1",
+                            sourcePort=55555,
+                            network="tcp",
+                        ),
                         chains=["FixedIP/openai", self.menus["FixedIP/openai"]["now"]],
                     )
                 )
@@ -227,6 +251,10 @@ class Migration(unittest.TestCase):
             migration, "audit", return_value={"device": "en0", "verified": ["openai"]}
         ), patch.object(
             h.time, "sleep", side_effect=confirm
+        ), patch.object(
+            h, "codex_parent", return_value=42
+        ), patch.object(
+            h, "codex_sockets", return_value={55555: 42}
         ):
             key = h.snapshot(self.p, self.root, "sock", "Wi-Fi", True)["id"]
             h.run_guard(self.p, self.root, "sock", "Wi-Fi", key, True)
