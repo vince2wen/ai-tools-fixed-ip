@@ -68,6 +68,125 @@ class Standalone(unittest.TestCase):
         self.assertEqual(cfg["rules"][-1], "MATCH,日常上网")
         self.assertEqual(len(list(self.folder.iterdir())), 3)
 
+    def test_select_services_and_regions_scope_all_network_checks(self):
+        reached = set()
+        checked = {}
+
+        def measure(cat, config, dns, core):
+            for batch in v3.live.batches(cat, config):
+                for f, e in batch["pairs"]:
+                    reached.update((cat["exits"][e]["region"], t["name"]) for t in batch["targets"])
+            return successful(cat, config, dns, core)
+
+        def verify(profile, core, geo, echo, hosts):
+            checked.update(hosts)
+            return {}
+
+        out = self.folder / "new.yaml"
+        report = v3.build(
+            self.folder,
+            out,
+            "en0",
+            "dummy",
+            self.folder,
+            use=["openai=US,SG", "gemini=HK"],
+            measure=measure,
+            validate=verify,
+        )
+        self.assertEqual(reached, {("US", "openai"), ("SG", "openai"), ("HK", "gemini")})
+        self.assertEqual(set(checked), {"OpenAI 出口", "Google AI 出口", "DIRECT", "日常上网"})
+        self.assertEqual(
+            checked["Google AI 出口"], ["gemini.google.com", "generativelanguage.googleapis.com"]
+        )
+        self.assertEqual(list(report["groups"]["OpenAI 出口"])[0], "美国 01")
+        self.assertEqual(list(report["groups"]["Google AI 出口"]), ["香港 01"])
+        for unwanted in ["Claude 出口", "Google 搜索", "antigravity.google", "claude.ai"]:
+            self.assertNotIn(unwanted, out.read_text())
+
+    def test_selection_limited_to_hong_kong_only_uses_those_proxies(self):
+        def only_hk(cat, cfg, dns, core):
+            self.assertEqual(cfg["daily"], ["F3"])
+            return successful(cat, cfg, dns, core)
+
+        report = v3.generate(self.folder, "en0", use=["google-ai=HK"], measure=only_hk)
+        self.assertEqual(set(report.report["groups"]), {"Google AI 出口"})
+        self.assertNotIn("新加坡", report.yaml.decode())
+        for use in (
+            ["openai=HK"],
+            ["unknown"],
+            ["antigravity=SG", "gemini=HK"],
+            ["claude=JP"],
+            ["openai", "openai"],
+        ):
+            with self.assertRaises(v3.live.Stop):
+                v3.generate(
+                    self.folder, "en0", use=use, measure=lambda *args: self.fail("probed invalid plan")
+                )
+
+    def test_scan_two_raw_files_without_extra_settings(self):
+        import subprocess, sys
+
+        nodes = self.folder / "my nodes.yaml"
+        fixed = self.folder / "socks5.txt"
+        (self.folder / "nodes.yaml").rename(nodes)
+        (self.folder / "static-socks5.txt").rename(fixed)
+        (self.folder / "regions.json").unlink()
+        cmd = [sys.executable, "-B", v3.__file__, "--scan", "--nodes", str(nodes), "--fixed", str(fixed)]
+        missing = subprocess.run(cmd, capture_output=True, text=True)
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertEqual(json.loads(missing.stdout)["unlabeled_lines"], [1, 2, 3, 4])
+        ready = subprocess.run(cmd + ["--regions", "SG,SG,HK,US"], capture_output=True, text=True)
+        self.assertEqual(ready.returncode, 0, ready.stderr)
+        data = json.loads(ready.stdout)
+        self.assertEqual(data["fixed"], {"SG": 2, "HK": 1, "US": 1})
+        self.assertEqual(data["fronts"], {"SG": 2, "HK": 1, "US": 1})
+        for private in ("192.0.2.", "front-secret", "exit-password", "front1.invalid"):
+            self.assertNotIn(private, ready.stdout + ready.stderr + missing.stdout + missing.stderr)
+        self.assertEqual(set(self.folder.iterdir()), {nodes, fixed})
+
+    def test_export_from_two_files_keeps_inputs_and_only_creates_one_file(self):
+        fixed = self.folder / "supplier.csv"
+        fixed.write_text(
+            "server,port,username,password,expected,protocol,region_label\n"
+            "192.0.2.99,1080,u,p,192.0.2.99,socks5,HK\n"
+        )
+        nodes = self.folder / "nodes.yaml"
+        paths = dict(nodes=nodes, fixed=fixed)
+        before = {p: p.read_bytes() for p in self.folder.iterdir()}
+        self.assertEqual(v3.scan(None, **paths)["available"], ["HK"])
+        out = self.folder / "output.yaml"
+        report = v3.build(
+            None,
+            out,
+            "en0",
+            "dummy",
+            self.folder,
+            use=["gemini=HK"],
+            paths=paths,
+            measure=successful,
+            validate=lambda *args: {},
+        )
+        self.assertEqual(list(report["groups"]), ["Google AI 出口"])
+        self.assertEqual(set(self.folder.iterdir()), set(before) | {out})
+        self.assertTrue(all(p.read_bytes() == raw for p, raw in before.items()))
+        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        self.assertIn("192.0.2.99", out.read_text())
+
+    def test_incomplete_node_list_stops_before_asking_for_a_benchmark(self):
+        nodes = self.folder / "nodes.yaml"
+        for source in (
+            {"proxy-providers": {"provider": {}}},
+            {"proxies": [{"name": "🇭🇰", "type": "anytls", "port": 443}]},
+            {"proxies": [{"name": "🇭🇰", "type": "anytls", "server": "private.invalid", "port": 443}]},
+        ):
+            nodes.write_text(yaml.safe_dump(source, allow_unicode=True))
+            with self.assertRaisesRegex(v3.live.Stop, "完整节点"):
+                v3.scan(self.folder)
+            with self.assertRaisesRegex(v3.live.Stop, "完整节点"):
+                v3.generate(
+                    self.folder, "en0", use=["gemini=HK"], measure=lambda *args: self.fail("probed")
+                )
+
     def test_wrong_echo_and_different_working_relays(self):
         def network(cat, settings, dns, core):
             rows, daily = successful(cat, settings, dns, core)
@@ -200,7 +319,20 @@ class Standalone(unittest.TestCase):
             self.assertEqual(now["OpenAI 出口"]["now"], "新加坡 02")
             self.assertEqual(now["Claude 出口"]["now"], "新加坡 01")
             self.assertEqual(now["Google AI 出口"]["now"], "香港 01")
-            self.assertEqual(api("/rules")["rules"][-1]["proxy"], "日常上网")
+            # Verify the imported profile against the actual core, including compound UDP rules.
+            import observe
+
+            export = self.folder / "generated.yaml"
+            export.write_bytes(result.yaml)
+            (self.folder / "profiles").mkdir()
+            (self.folder / "profiles/local.yaml").write_bytes(result.yaml)
+            (self.folder / "profiles.yaml").write_text(
+                "current: a\nitems: [{uid: a, type: local, file: local.yaml}]"
+            )
+            profile["mixed-port"] = api("/configs")["mixed-port"]
+            (self.folder / "clash-verge.yaml").write_text(yaml.safe_dump(profile, allow_unicode=True))
+            state = observe.active_profile(export, self.folder, api)
+            self.assertEqual(state["choices"]["OpenAI 出口"], "新加坡 02")
 
 
 def successful(cat, settings, dns, core):

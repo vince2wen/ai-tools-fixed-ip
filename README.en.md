@@ -1,29 +1,25 @@
-# Fixed IP for AI tools · v2
+# Fixed IP for AI tools · v3
 
 [简体中文](README.md) | **English**
 
-Choose separate static exits for OpenAI, Claude and Google AI, or deliberately share one selector. Chrome visits to Claude follow Claude Code. T3 follows its actual backend. Google Search and everyday browsing are optional. The inner health check selects a route to the same static proxy. It never adds a different IP or a direct fallback to the fixed group.
+Give your agent a local Clash YAML containing complete proxy definitions and a list of static proxies. The Skill measures routes, checks public IPs and tests the selected services in an isolated Mihomo instance. You receive a single YAML file for manual import. Your running profile, VPN and system proxy stay untouched.
 
-## Try it
+## Get started
 
-Point your agent at the local SKILL.md in a complete checkout of v2. Preserve existing installations. For a demo with no network access or personal data, run:
+Use a complete v3 checkout as the `ai-tools-fixed-ip` Skill or point the agent at its `SKILL.md`. Keep any prior installation separate. This project supplies neither proxies nor IP addresses.
 
-```sh
-python3 -B scripts/preview.py examples/offline.json --format json
-```
+> Use $ai-tools-fixed-ip to make a Clash profile. Use Singapore for Codex and Claude, Hong Kong for Gemini. Benchmark the routes and check the exits. I will import the file myself.
 
-For a real setup, ask your agent to inspect local materials and show a plan before changing Clash. Give it file paths, never paste credentials. Select the services and eligible exit regions. Codex excludes Hong Kong exits. Antigravity may use Hong Kong, subject to account eligibility. Verify each service separately. Domain rules can also affect other apps using the same host.
+Give local paths instead of pasting credentials. Regions may come from a CSV, a companion regions file or a description of the rows in your text list. Ask for an offline inventory if you only want to check the inputs.
 
-## Existing VPN
+In Clash Verge, open Profiles, drag in the YAML, select the new card and use Rule mode. Keep the old profile available. Decide separately whether to enable the system proxy. The new file has its own rules.
 
-Keep the current VPN running. Inspect system proxies and existing TUN forwarding before measuring. Quick mode seeks three passing paths per group and exit, expanding on demand. Full mode tests all approved pairs. The experimental [macOS proxy trial](references/handover.md) requires an explicit migration request and a new Codex connection. An independent local process attempts to restore the previous local proxy ports on timeout. It does not stop VPN clients, expand TUN routes or restore DNS. Use --adopt for a compatible legacy v2 installation with its original journal. The audit command checks active paths without switching. A --rehearse trial changes real proxy ports for a 20-second window and always attempts rollback. A permanent switch requires a verified Codex reply.
+After import, ask the agent to verify routing. Wait until observation starts, use the selected apps, then tell the agent you are done. The report distinguishes app traffic from domain-only matches and missing evidence. Sampling can miss very short connections.
 
-## Support and limits
+## Routing and limits
 
-The live workflow targets macOS with Clash Verge Rev, Mihomo, Python 3.9+, PyYAML, Node.js, curl and lsof. Windows writes are disabled. Linux client integration is unverified. No nodes or static IPs are supplied. Input can be a SOCKS5 text file with region labels or an HTTP/SOCKS5 CSV. Keep materials, generated scripts and backups private. They contain credentials.
+Codex and ChatGPT share one selector. Claude web and Claude Code share another. Both prefer Singapore and support the US. Antigravity and Gemini can be selected individually or share Google AI. Google Search has its own selector. These groups prefer Hong Kong and can also use Singapore and the US, subject to account eligibility.
 
-After checking isolation, run small batches before wider measurements. Select tools and regions before testing. New Skill plans reuse the selected nodes’ original settings. Only use trusted sources. Existing plans retain their restrictions. During migration the Skill checks the observed paths against the same IP echo endpoint without changing the active profile. Service checks and exact IP echoes gate each route. Daily health checks use ordinary upstreams. The default interval is 120 minutes with 50 ms tolerance. Health checks alone cannot establish the current public IP or service eligibility.
+Up to three verified paths serve each static IP. Automatic relay selection keeps that IP. LAN and mainland Chinese destinations use direct rules. Other traffic uses ordinary upstreams. Apps bypassing Clash are outside these domain rules.
 
-The plan tests a generated extension against a copy of the active profile. Installation needs the current preview ID and a dedicated empty or managed script slot. Existing custom scripts block automatic changes. On macOS the [protected reload](references/protection.md) uses a separate local process and a verified Unix controller. Keep the old VPN running. Confirm actual connectivity within 120 seconds or the worker will attempt rollback. Double-click 恢复原网络.command in the private folder to request emergency recovery. A forced shutdown, reboot or loss of the controller can require manual intervention. A disk write alone does not prove activation. Use the recorded undo ID to restore the last backup and reload again. User edits block automatic restoration.
-
-See the [command guide in Chinese](references/live.md), [offline guide](docs/offline-preview.md) and [test commands](README.md#开发与测试). The authenticated loopback test uses a disposable profile and requires OpenSSL. Live client and account behavior must be verified on the target machine.
+This workflow targets macOS with Clash Verge Rev, Python 3.9+, PyYAML, Mihomo, local geographic data, curl, lsof and nettop. Use only trusted inputs. Keep the exported file private as it contains credentials. Regenerate it when the physical network interface or subscription changes. Legacy v2 migration and installation commands are outside the v3 workflow. See the [operator guide and tests in Chinese](docs/standalone.md).
