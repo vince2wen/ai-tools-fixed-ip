@@ -1,4 +1,4 @@
-"""Short-lived, read-only verification of the manually imported v3 profile."""
+"""Observe the imported profile without writing to it. Recheck exits in isolation."""
 
 from collections import Counter
 from datetime import datetime
@@ -10,10 +10,25 @@ import sys
 import time
 import yaml
 import live
+import exit_check
 
 from live import ensure
-from preview_config import DOMAINS
-from standalone import GROUPS
+from regions import valid_choice
+from standalone import CORE, DOMAINS, LEGACY_DOMAINS, GROUPS, SHARED_GOOGLE_API
+
+# Hostnames can identify a connection to a service, never the contents of a TLS
+# request. Login, assets, feature flags and background updates are weaker evidence.
+PRIMARY = {
+    "openai": {"chatgpt.com", "api.openai.com"},
+    "claude": {"claude.ai", "api.anthropic.com"},
+    "antigravity": {
+        "antigravity.googleapis.com",
+        SHARED_GOOGLE_API,
+        "daily-cloudcode-pa.googleapis.com",
+    },
+    "gemini": {"gemini.google.com", "generativelanguage.googleapis.com", SHARED_GOOGLE_API},
+    "search": {"www.google.com", "google.com"},
+}
 
 
 def app_label(executable):
@@ -32,9 +47,9 @@ def app_label(executable):
 
 
 def evidence(service, host, app):
-    if service == "openai" and (
-        host == "chatgpt.com" or host.endswith(".chatgpt.com") or host == "api.openai.com"
-    ):
+    if host not in PRIMARY[service]:
+        return "auxiliary"
+    if service == "openai":
         if app in ("codex", "chatgpt"):
             return app
         if app == "browser" and host != "api.openai.com":
@@ -42,7 +57,7 @@ def evidence(service, host, app):
     if service == "claude":
         if app == "claude":
             return app
-        if app == "browser" and (host == "claude.ai" or host.endswith(".claude.ai")):
+        if app == "browser" and host == "claude.ai":
             return "claude-web"
     if service == "antigravity" and app == "antigravity":
         return app
@@ -56,6 +71,17 @@ def evidence(service, host, app):
     return "route_only"
 
 
+def service_hosts(rules, menu, service):
+    """Index only rules present in this export, including v3.0 exact API hosts."""
+    matches = {}
+    for table in (LEGACY_DOMAINS, DOMAINS):
+        for kind, domains in table[service].items():
+            for domain in domains:
+                if domain != SHARED_GOOGLE_API and f"{kind},{domain},{menu}" in rules:
+                    matches[domain] = (service, kind == "DOMAIN-SUFFIX")
+    return matches
+
+
 class Observation:
     """Retain at most one verdict per connection, not the controller response."""
 
@@ -64,20 +90,26 @@ class Observation:
         self.since = since
         self.matches = {}
         self.expected = {}
+        self.paths = {}
         self.verdicts = {}
         self.baseline = {
             row["id"]: (row.get("upload", 0), row.get("download", 0))
             for row in baseline
             if row.get("id")
         }
+        rules = set(profile["rules"])
         for menu, (_, services, _) in GROUPS.items():
             for service in services:
-                for kind, domains in DOMAINS[service].items():
-                    for domain in domains:
-                        if f"{kind},{domain},{menu}" in profile["rules"]:
-                            self.matches[domain] = (service, kind == "DOMAIN-SUFFIX")
-                            selected = menus[menu]["now"]
-                            self.expected[service] = menu, selected, set(menus[selected]["all"])
+                hosts = service_hosts(rules, menu, service)
+                if not hosts:
+                    continue
+                self.matches.update(hosts)
+                selected = menus[menu]["now"]
+                self.expected[service] = menu, selected, set(menus[selected]["all"])
+        if f"DOMAIN,{SHARED_GOOGLE_API},Google AI 出口" in rules:
+            service = "antigravity" if "antigravity" in self.expected else "gemini"
+            if service in self.expected:
+                self.matches[SHARED_GOOGLE_API] = (service, False)
         ensure(self.expected, "未找到此配置的固定出口规则")
         daily = menus["日常上网"]["now"]
         self.expected["daily"] = ("日常上网", daily, set(menus.get(daily, {}).get("all", [daily])))
@@ -130,7 +162,7 @@ class Observation:
                 app = app_label(process or "")
                 if (
                     not process
-                    and service not in ("daily", "domestic")
+                    and host in PRIMARY.get(service, ())
                     and m.get("network") == "tcp"
                     and m.get("sourceIP") in ("127.0.0.1", "::1")
                     and str(m.get("inboundPort")) == str(self.port)
@@ -141,7 +173,15 @@ class Observation:
                         needs_owner = True
                     elif before and after and port in before and before[port] == after.get(port):
                         _, app = before[port]
+                if (
+                    host == SHARED_GOOGLE_API
+                    and app in ("gemini", "antigravity")
+                    and app in self.expected
+                ):
+                    service = app
                 result = "matched" if service in ("daily", "domestic") else evidence(service, host, app)
+                if result not in ("matched", "auxiliary"):
+                    self.paths.setdefault(menu, set()).update(paths.intersection(chain))
             prev = self.verdicts.get(uid)
             if not prev or prev[1] == "route_only" or result == "unexpected":
                 self.verdicts[uid] = service, result
@@ -159,6 +199,7 @@ class Observation:
                 reused=reused,
                 matched=counts.pop("matched", 0),
                 unexpected=counts.pop("unexpected", 0),
+                auxiliary=counts.pop("auxiliary", 0),
                 route_only=counts.pop("route_only", 0),
                 apps=dict(counts),
             )
@@ -177,7 +218,13 @@ def active_profile(export, root, get):
     )
     data = live.read(export)
     source = yaml.safe_load(data)
-    ensure(yaml.safe_load(live.read(directory / file)) == source, "当前启用的配置与导出文件不同")
+    imported = yaml.safe_load(live.read(directory / file))
+    # A client may drop an unknown extension when storing the imported copy.
+    # Only the original export supplies the reference. Still compare every rule,
+    # proxy, credential and setting, rejecting a conflicting reference as well.
+    if isinstance(imported, dict) and "x-fixed-ip-sha256" in source:
+        imported.setdefault("x-fixed-ip-sha256", source["x-fixed-ip-sha256"])
+    ensure(imported == source, "当前启用的配置与导出文件不同")
     deployed = yaml.safe_load(live.read(root / "clash-verge.yaml"))
     ensure(
         all(source[k] == deployed.get(k) for k in ("proxies", "rules", "proxy-groups")),
@@ -223,17 +270,13 @@ def active_profile(export, root, get):
         )
         if group["type"] == "select":
             if name in GROUPS:
-                region, sep, shared = choice.partition(" · ")
-                ensure(
-                    re.fullmatch(r"(新加坡|香港|美国) [0-9]{2,}", region)
-                    and (not sep or shared in GROUPS),
-                    "无法识别固定出口",
-                )
+                ensure(valid_choice(choice, GROUPS), "无法识别固定出口")
             choices[name] = choice
     return {
         "profile": source,
         "menus": menus,
         "port": port,
+        "runtime": runtime,
         "choices": choices,
         "digest": live.digest(data),
     }
@@ -243,6 +286,55 @@ def command(*args):
     return subprocess.check_output(
         args, text=True, errors="replace", timeout=3, stderr=subprocess.DEVNULL
     )
+
+
+def system_proxy(text, runtime):
+    """Compare the effective macOS proxy settings with this core's listener ports."""
+    if "<dictionary>" not in text:
+        return "unknown"
+    values = dict(re.findall(r"(?m)^\s*(\w+)\s*:\s*(\S+)", text))
+    pac = any(values.get(k) == "1" for k in ("ProxyAutoConfigEnable", "ProxyAutoDiscoveryEnable"))
+    matches = []
+    for kind in ("HTTP", "HTTPS", "SOCKS"):
+        if values.get(kind + "Enable") != "1":
+            continue
+        host = values.get(kind + "Proxy", "").lower()
+        port = values.get(kind + "Port", "")
+        other = "socks-port" if kind == "SOCKS" else "port"
+        ports = {runtime.get("mixed-port"), runtime.get(other)}
+        matches.append(
+            host in ("127.0.0.1", "::1", "[::1]", "localhost")
+            and port.isdigit()
+            and int(port) > 0
+            and int(port) in ports
+        )
+    if not matches:
+        return "automatic" if pac else "off"
+    if pac or (any(matches) and not all(matches)):
+        return "mixed"
+    return "clash" if all(matches) else "other"
+
+
+def network_status(runtime):
+    """Read switches only. Even a live utun device cannot prove app coverage."""
+    try:
+        proxy = system_proxy(command("/usr/sbin/scutil", "--proxy"), runtime)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        proxy = "unknown"
+    tun = runtime.get("tun") or {}
+    status = "off" if tun.get("enable") is False else "unknown"
+    if tun.get("enable") is True:
+        status = "enabled"
+        device = tun.get("device") or ""
+        if re.fullmatch(r"utun[0-9]+", device):
+            try:
+                flags = command("/sbin/ifconfig", device).split("\n", 1)[0]
+                status = "up" if re.search(r"\bUP\b", flags) else "down"
+            except subprocess.CalledProcessError:
+                status = "missing"
+            except (OSError, subprocess.SubprocessError):
+                pass
+    return dict(system_proxy=proxy, tun=status)
 
 
 def owners(port):
@@ -283,7 +375,7 @@ def owners(port):
     return {p: (pid, labels[pid]) for p, pid in clients.items() if labels.get(pid)}
 
 
-def watch(get, state, seconds, ready, finish):
+def watch(get, state, seconds, ready, finish, observed_paths=None):
     """Begin before the user opens an app. Keep evidence after a TCP connection closes."""
     port = state["port"]
 
@@ -318,6 +410,8 @@ def watch(get, state, seconds, ready, finish):
             next_check = time.monotonic() + 1
         time.sleep(0.2)
     check_selection()
+    if observed_paths is not None:
+        observed_paths.update(observation.paths)
     return observation.report()
 
 
@@ -350,26 +444,47 @@ def record(directory, status, **values):
     live.save(directory / "result", live.encode(dict(status=status, **values)))
 
 
-def worker(directory, export, root, seconds):
+def worker(directory, export, root, seconds, core=CORE, passive=False):
     try:
         sock = controller_path(root)
         inode = sock.stat().st_ino
         get = live.controller(root, sock)
         state = active_profile(export, root, get)
+        network = network_status(state["runtime"])
+        observed = {}
+
+        def current_profile():
+            current = active_profile(export, root, get)
+            ensure(
+                sock.stat().st_ino == inode
+                and all(current[k] == state[k] for k in ("port", "choices", "digest")),
+                "验收期间配置变化，本次结果未采用",
+            )
+            return current
+
         result = watch(
             get,
             state,
             seconds,
-            lambda: record(directory, "ready"),
+            lambda: record(directory, "ready", network=network, passive=passive),
             lambda: (directory / "stop").exists(),
+            observed,
         )
-        current = active_profile(export, root, get)
-        ensure(
-            sock.stat().st_ino == inode
-            and all(current[k] == state[k] for k in ("port", "choices", "digest")),
-            "验收期间配置变化，本次结果未采用",
+        current = current_profile()
+        exits = exit_check.recheck(current, observed, core, passive)
+        if not passive:
+            after = current_profile()
+            exit_check.invalidate_switched_paths(exits, current, after)
+            current = after
+        final = network_status(current["runtime"])
+        record(
+            directory,
+            "complete",
+            services=result,
+            exits=exits,
+            network=final,
+            network_changed=network != final,
         )
-        record(directory, "complete", services=result)
     except live.Stop as exc:
         record(directory, "failed", message=str(exc))
     except Exception:
@@ -394,7 +509,7 @@ def verify_directory(directory):
 
 
 def wait_for_report(directory, starting):
-    deadline = time.monotonic() + 9
+    deadline = time.monotonic() + (12 if starting else 60)
     path = directory / "result"
     while time.monotonic() < deadline:
         if path.is_file():
@@ -423,6 +538,8 @@ def main():
         cmd.add_argument("export", type=Path)
         cmd.add_argument("--verge-dir", type=Path, default=VERGE_DIR)
         cmd.add_argument("--seconds", type=int, default=180)
+        cmd.add_argument("--core", type=Path, default=CORE, help="出口复测使用的 Mihomo 内核")
+        cmd.add_argument("--passive", action="store_true", help="只观察，不发起公网 IP 复测")
         if op == "_worker":
             cmd.add_argument("token")
     commands.add_parser("finish").add_argument("token")
@@ -440,7 +557,7 @@ def main():
             if args.action == "_worker":
                 directory = session(args.token)
                 verify_directory(directory)
-                worker(directory, args.export, root, args.seconds)
+                worker(directory, args.export, root, args.seconds, args.core, args.passive)
                 return
             token = secrets.token_hex(12)
             directory = session(token)
@@ -457,6 +574,9 @@ def main():
                     str(root),
                     "--seconds",
                     str(args.seconds),
+                    "--core",
+                    str(args.core.absolute()),
+                    *(["--passive"] if args.passive else []),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

@@ -105,7 +105,7 @@ def exclusion(data, sample, services):
     region = exit_def["region"]
     if region not in data["regions"] or region == "ZZ":
         return "地区未选择或未知"
-    if region == "HK" and "openai" in services:
+    if region == "HK" and "openai" in services and not data.get("user_regions"):
         return "Codex 排除香港静态出口"
     missing = sorted(set(services) - set(exit_def["approved"]))
     if missing:

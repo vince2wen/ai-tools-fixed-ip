@@ -36,11 +36,11 @@ def validate(m):
     require(len({t["name"] for t in m["targets"]}) == len(m["targets"]))
 
 
-def fetch(port, auth, url, method):
+def fetch(port, auth, url, method, *, timeout=10):
     cmd = ["curl", "-q", "--globoff", "--silent", "--config", "-", "--proxy", "http://127.0.0.1:%d" % port,
-           "--noproxy", "", "--request", method, "--max-time", "10", "--max-filesize", "65536",
+           "--noproxy", "", "--request", method, "--max-time", str(timeout), "--max-filesize", "65536",
            "--suppress-connect-headers", "-i", "-w", "\n%{http_code} %{time_starttransfer}", url]
-    r = subprocess.run(cmd, input=('proxy-user = "%s"\n' % auth).encode() if auth else b"", capture_output=True, timeout=12)
+    r = subprocess.run(cmd, input=('proxy-user = "%s"\n' % auth).encode() if auth else b"", capture_output=True, timeout=timeout+2)
     if r.returncode:
         raise RuntimeError("curl-%d" % r.returncode)
     raw, metrics = r.stdout.rsplit(b"\n", 1)

@@ -28,8 +28,13 @@ def fixture():
         groups.append(dict(name=choice, type="url-test", proxies=[leaf]))
     rules = [
         "DOMAIN-SUFFIX,chatgpt.com,OpenAI 出口",
+        "DOMAIN-SUFFIX,openai.com,OpenAI 出口",
+        "DOMAIN-SUFFIX,sora.com,OpenAI 出口",
         "DOMAIN-SUFFIX,claude.ai,Claude 出口",
+        "DOMAIN-SUFFIX,anthropic.com,Claude 出口",
         "DOMAIN,gemini.google.com,Google AI 出口",
+        "DOMAIN,aistudio.google.com,Google AI 出口",
+        "DOMAIN-SUFFIX,antigravity.google,Google AI 出口",
         "DOMAIN,cloudcode-pa.googleapis.com,Google AI 出口",
         "DOMAIN,www.google.com,Google 搜索",
         "GEOSITE,cn,DIRECT",
@@ -62,6 +67,59 @@ def conn(uid, host="chatgpt.com", proc="Codex", menu="OpenAI 出口", **kw):
 
 
 class Evidence(unittest.TestCase):
+    def test_only_core_domains_can_confirm_app_connections(self):
+        m = observe.Observation(*fixture(), PORT, 1767225600, [])
+        rows = [
+            conn("a", "ab.chatgpt.com"),
+            conn("b", "auth.openai.com"),
+            conn("c", "chat.openai.com", "Safari"),
+            conn("d", "sora.com", "Codex"),
+            conn("e", "console.anthropic.com", "Claude", "Claude 出口"),
+            conn("f", "aistudio.google.com", "Safari", "Google AI 出口"),
+            conn("g", "antigravity.google", "Antigravity", "Google AI 出口"),
+            conn("h", "ws.chatgpt.com", ""),
+        ]
+        self.assertFalse(m.sample(rows))
+        self.assertFalse(m.paths)
+        report = m.report()
+        for key, count in [("openai", 5), ("claude", 1), ("gemini", 1), ("antigravity", 1)]:
+            self.assertEqual(report[key]["apps"], {})
+            self.assertEqual(report[key]["auxiliary"], count)
+        m.sample(
+            [
+                conn("i", "api.openai.com"),
+                conn("j", "api.anthropic.com", "Claude", "Claude 出口"),
+                conn("k", "auth.openai.com", "Codex", "日常上网"),
+            ]
+        )
+        self.assertEqual(m.report()["openai"]["apps"], {"codex": 1})
+        self.assertEqual(m.report()["openai"]["unexpected"], 1)
+        self.assertEqual(m.report()["claude"]["apps"], {"claude": 1})
+        self.assertEqual(m.paths["OpenAI 出口"], {"新加坡 03 / F1"})
+
+    def test_legacy_domains_and_shared_google_api(self):
+        profile, menus = fixture()
+        profile["rules"].remove("DOMAIN-SUFFIX,openai.com,OpenAI 出口")
+        profile["rules"].append("DOMAIN,api.openai.com,OpenAI 出口")
+        m = observe.Observation(profile, menus, PORT, 1767225600, [])
+        host = "cloudcode-pa.googleapis.com"
+        m.sample(
+            [
+                conn("1", host, "Antigravity", "Google AI 出口"),
+                conn("2", host, "Gemini", "Google AI 出口"),
+                conn("3", "api.openai.com"),
+            ]
+        )
+        self.assertEqual(m.report()["antigravity"]["apps"], {"antigravity": 1})
+        self.assertEqual(m.report()["gemini"]["apps"], {"gemini": 1})
+        self.assertEqual(m.report()["openai"]["apps"], {"codex": 1})
+        self.assertIsNone(m.service("chat.openai.com"))
+        self.assertIsNone(m.service("drive.googleapis.com"))
+        profile["rules"].remove("DOMAIN-SUFFIX,antigravity.google,Google AI 出口")
+        m = observe.Observation(profile, menus, PORT, 1767225600, [])
+        self.assertNotIn("antigravity", m.report())
+        self.assertEqual(m.service(host), "gemini")
+
     def test_closed_connections_remain_deduplicated_without_private_fields(self):
         monitor = observe.Observation(*fixture(), PORT, 1767225600, [])
         a = conn("private-id")
@@ -197,6 +255,14 @@ class Evidence(unittest.TestCase):
         active.write_bytes(original.read_bytes())
         state = observe.active_profile(original, root, runtime.__getitem__)
         self.assertEqual(state["port"], PORT)
+        with_reference = dict(base, **{"x-fixed-ip-sha256": {"新加坡 03": "a" * 64}})
+        original.write_text(json.dumps(with_reference))
+        state = observe.active_profile(original, root, runtime.__getitem__)
+        self.assertEqual(state["profile"], with_reference)
+        active.write_text(json.dumps(dict(base, **{"x-fixed-ip-sha256": {}})))
+        with self.assertRaises(observe.live.Stop):
+            observe.active_profile(original, root, runtime.__getitem__)
+        active.write_bytes(original.read_bytes())
         original_rule = rules[0]
         rules[0] = dict(original_rule, payload="wrong.invalid")
         with self.assertRaises(observe.live.Stop):
@@ -340,6 +406,8 @@ class Evidence(unittest.TestCase):
 
             ready = cli("start", export, "--verge-dir", root, "--seconds", "12")
             self.assertEqual(ready["status"], "ready")
+            self.assertIn("system_proxy", ready["network"])
+            self.assertEqual(ready["network"]["tun"], "off")
             try:
                 tunnel = http.client.HTTPConnection("127.0.0.1", p, timeout=3)
                 try:
@@ -362,18 +430,51 @@ class Evidence(unittest.TestCase):
             self.assertEqual(result["status"], "complete")
             self.assertEqual(result["services"]["openai"]["route_only"], 1)
             self.assertEqual(result["services"]["openai"]["apps"], {})
+            self.assertEqual(result["exits"]["OpenAI 出口"]["status"], "no_reference")
             self.assertEqual((root / "clash-verge.yaml").read_text(), raw)
             self.assertNotIn("local:test", json.dumps(result))
             self.assertFalse(observe.session(ready["session"]).exists())
-            timed = cli("start", export, "--verge-dir", root, "--seconds", "1")
+            timed = cli("start", export, "--verge-dir", root, "--seconds", "1", "--passive")
+            self.assertTrue(timed["passive"])
             time.sleep(1.6)
             complete = cli("finish", timed["session"])
             self.assertEqual(complete["status"], "complete")
             self.assertEqual(complete["services"]["openai"]["route_only"], 0)
+            self.assertEqual(complete["exits"]["OpenAI 出口"]["status"], "skipped")
             self.assertFalse(observe.session(timed["session"]).exists())
 
 
 class Discovery(unittest.TestCase):
+    def test_proxy_and_tun_are_independent_of_application_evidence(self):
+        from unittest.mock import patch
+        import subprocess
+
+        http = "<dictionary> {\n HTTPEnable : 1\n HTTPProxy : localhost\n HTTPPort : 9527\n}"
+        socks = "\n SOCKSEnable : 1\n SOCKSProxy : 127.0.0.1\n SOCKSPort : 10000"
+        cfg = {"mixed-port": PORT, "socks-port": 10000, "tun": {"enable": True, "device": "utun99"}}
+        self.assertEqual(observe.system_proxy(http + socks, cfg), "clash")
+        self.assertEqual(observe.system_proxy(http + socks.replace("10000", "9876"), cfg), "mixed")
+        self.assertEqual(observe.system_proxy(http.replace("localhost", "proxy.invalid"), cfg), "other")
+        self.assertEqual(
+            observe.system_proxy("<dictionary> {\n ProxyAutoConfigEnable : 1\n}", cfg), "automatic"
+        )
+        self.assertEqual(observe.system_proxy("<dictionary> {}", cfg), "off")
+        self.assertEqual(observe.system_proxy("", cfg), "unknown")
+        with patch.object(observe, "command", side_effect=[http, "utun99: flags=1<UP,RUNNING>"]):
+            self.assertEqual(observe.network_status(cfg), {"system_proxy": "clash", "tun": "up"})
+        with patch.object(
+            observe, "command", side_effect=[http, subprocess.CalledProcessError(1, "cmd")]
+        ):
+            self.assertEqual(observe.network_status(cfg)["tun"], "missing")
+        with patch.object(observe, "command", side_effect=OSError()):
+            self.assertEqual(observe.network_status({}), {"system_proxy": "unknown", "tun": "unknown"})
+
+    def test_region_validation_does_not_allow_arbitrary_text_in_reports(self):
+        for choice in ["日本 03", "PL 01", "新加坡 105 · OpenAI 出口", "台湾 01"]:
+            self.assertTrue(observe.valid_choice(choice, observe.GROUPS))
+        for choice in ["ZZ 01", "私密地址 01", "JP 03 · unsafe", "192.0.2.1 01", "JP"]:
+            self.assertFalse(observe.valid_choice(choice, observe.GROUPS))
+
     def test_service_mode_resolves_only_current_user(self):
         from pathlib import Path
         from unittest.mock import patch

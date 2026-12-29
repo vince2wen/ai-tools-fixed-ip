@@ -83,7 +83,7 @@ def fixed_rows(folder):
             )
 
 
-def catalog(folder):
+def catalog(folder, *, region_for_node=upstream_region):
     source = yaml.safe_load(read(folder / "nodes.yaml"))
     fronts, exits, seen, ips = {}, {}, set(), set()
     for index, node in enumerate(source.get("proxies", []), 1):
@@ -104,7 +104,7 @@ def catalog(folder):
         proxy.pop("name")
         if "skip-cert-verify" in proxy:
             proxy["skip-cert-verify"] = False
-        region = upstream_region(node["name"].encode("utf-16", "surrogatepass").decode("utf-16"))
+        region = region_for_node(node["name"].encode("utf-16", "surrogatepass").decode("utf-16"))
         fronts[f] = {
             "proxy": proxy,
             "region": region if region != "unknown" else "ZZ",
@@ -295,7 +295,7 @@ def batches(cat, cfg):
             t
             for t in cfg["targets"]
             if t["name"] in cfg["approved"].get(region, [])
-            and not (region == "HK" and t["name"] == "openai")
+            and not (region == "HK" and t["name"] == "openai" and not cat.get("user_regions"))
         ]
         if not targets:
             continue
@@ -489,12 +489,12 @@ def measure(folder, cat, cfg, core, repeat, approval=None):
     }
 
 
-def service_rules(groups):
+def service_rules(groups, domains_by_service=DOMAINS):
     rules = []
     for name, g in groups.items():
         menu = "FixedIP/" + name
         for service in g["services"]:
-            for kind, domains in DOMAINS[service].items():
+            for kind, domains in domains_by_service[service].items():
                 for domain in domains:
                     match = kind + "," + domain
                     rules.extend(["AND,((NETWORK,UDP),(" + match + ")),REJECT", match + "," + menu])

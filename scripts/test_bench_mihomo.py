@@ -46,6 +46,9 @@ class Socks(socketserver.StreamRequestHandler):
             assert self.take(4) == b"\x05\x01\x00\x01"
             address = socket.inet_ntoa(self.take(4))
             port = struct.unpack("!H", self.take(2))[0]
+            if address == "127.0.0.1" and port == getattr(self.server, "reject_health_port", None):
+                self.wfile.write(b"\x05\x05\x00\x01" + bytes(6))
+                return
             assert address == "127.0.0.1" and port == self.server.destination
             with socket.create_connection((address, port), 5) as dest:
                 self.wfile.write(b"\x05\x00\x00\x01" + bytes(6))

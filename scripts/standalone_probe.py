@@ -288,6 +288,17 @@ def verify(profile, core, geo, echo, hosts):
             ],
         )
         cfg["mixed-port"] = port
+        # Only the disposable copy is bound. Keep the same egress constraints
+        # as the speed tests, even when the user is still running another VPN.
+        if "interface-name" not in cfg:
+            cfg["interface-name"] = profile.device
+            cfg["proxies"] = [dict(p) for p in source["proxies"]]
+            for node in cfg["proxies"]:
+                if not node.get("dialer-proxy"):
+                    node["interface-name"] = profile.device
+            cfg["dns"] = dict(source["dns"])
+            for key in ("nameserver", "proxy-server-nameserver"):
+                cfg["dns"][key] = [v + "#" + profile.device for v in source["dns"][key]]
         return cfg, (port, checks)
 
     with isolated(core, build, geo, profile.yaml) as ((port, ports), api, pid):
@@ -346,7 +357,7 @@ def verify(profile, core, geo, echo, hosts):
                                 host + " 未走指定线路",
                             )
                         if not routed:
-                            check_interface(pid, source["interface-name"])
+                            check_interface(pid, profile.device)
                         routed.append(host)
                 except OSError:
                     raise live.Stop(host + " 握手未通过") from None

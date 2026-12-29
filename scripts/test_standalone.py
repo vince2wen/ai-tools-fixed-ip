@@ -23,7 +23,7 @@ class Standalone(unittest.TestCase):
                 password="front-secret",
                 server="front%d.invalid" % i,
                 sni="original.invalid",
-                **{"skip-cert-verify": i == 1}
+                **{"skip-cert-verify": i == 1},
             )
             for i, flag in enumerate(["🇸🇬", "🇸🇬", "🇭🇰", "🇺🇸"])
         ]
@@ -112,7 +112,9 @@ class Standalone(unittest.TestCase):
         self.assertEqual(set(report.report["groups"]), {"Google AI 出口"})
         self.assertNotIn("新加坡", report.yaml.decode())
         for use in (
-            ["openai=HK"],
+            ["openai=ZZ"],
+            ["openai=XX"],
+            ["openai=US,US"],
             ["unknown"],
             ["antigravity=SG", "gemini=HK"],
             ["claude=JP"],
@@ -131,7 +133,16 @@ class Standalone(unittest.TestCase):
         (self.folder / "nodes.yaml").rename(nodes)
         (self.folder / "static-socks5.txt").rename(fixed)
         (self.folder / "regions.json").unlink()
-        cmd = [sys.executable, "-B", v3.__file__, "--scan", "--nodes", str(nodes), "--fixed", str(fixed)]
+        cmd = [
+            sys.executable,
+            "-B",
+            v3.__file__,
+            "--scan",
+            "--nodes",
+            str(nodes),
+            "--fixed",
+            str(fixed),
+        ]
         missing = subprocess.run(cmd, capture_output=True, text=True)
         self.assertEqual(missing.returncode, 0, missing.stderr)
         self.assertEqual(json.loads(missing.stdout)["unlabeled_lines"], [1, 2, 3, 4])
@@ -227,11 +238,173 @@ class Standalone(unittest.TestCase):
         path.write_text(yaml.safe_dump(doc, allow_unicode=True))
         result = v3.generate(self.folder, "en0", measure=successful)
         dns = yaml.safe_load(result.yaml)["dns"]
-        self.assertIn(endpoint + "#en0", dns["proxy-server-nameserver"])
+        self.assertIn(endpoint, dns["proxy-server-nameserver"])
         self.assertNotIn("listen", dns)
-        self.assertEqual(dns["nameserver"], ["https://regular.invalid/dns-query#en0"])
+        self.assertEqual(dns["nameserver"], ["https://regular.invalid/dns-query"])
+        pinned = v3.generate(self.folder, "en0", measure=successful, bind_interface=True)
+        self.assertIn(endpoint + "#en0", yaml.safe_load(pinned.yaml)["dns"]["proxy-server-nameserver"])
         for secret in ("user-path", "exit-password", "front-secret", "192.0.2."):
             self.assertNotIn(secret, str(result.report))
+
+    def test_explicit_hong_kong_warns_and_is_measured_for_both_services(self):
+        def network(cat, settings, dns, core):
+            self.assertEqual(settings["regions"], ["HK"])
+            self.assertEqual(settings["daily"], ["F3"])
+            (batch,) = v3.live.batches(cat, settings)
+            self.assertEqual({t["name"] for t in batch["targets"]}, {"openai", "claude"})
+            return successful(cat, settings, dns, core)
+
+        result = v3.generate(self.folder, "en0", use=["openai=HK", "claude=hk"], measure=network)
+        self.assertEqual(len(result.report["warnings"]), 2)
+        for choices in result.report["groups"].values():
+            self.assertEqual(list(choices), ["香港 01"])
+        with self.assertRaises(v3.live.Stop):
+            v3.selection(["openai"], {"HK"})
+
+    def test_region_names_flags_and_conflicts(self):
+        cases = {
+            "🇺🇸 US-LA": "US",
+            "🇸🇬 新加坡": "SG",
+            "狮城 1": "SG",
+            "日本线路(SS)": "JP",
+            "东京 01": "JP",
+            "Taiwan 2": "TW",
+            "JP01": "JP",
+            "🇬🇧 UK": "GB",
+            "🇩🇪 Germany": "DE",
+            "US-West": "US",
+            "Hong Kong 02": "HK",
+            "USA 01": "US",
+            "🇹🇼 日本": "unknown",
+            "🇯🇵 🇸🇬": "unknown",
+            "🇿🇿": "unknown",
+            "SG/HK": "unknown",
+            "印度尼西亚": "ID",
+            "🇦🇮": "AI",
+            "PL-01": "PL",
+            "Netherlands": "NL",
+            "VIP-SS AI WS": "unknown",
+            "Premium": "unknown",
+            "Russia": "RU",
+            "🇩🇪 PL": "unknown",
+            "JP 01 | 10 GB": "JP",
+            "Made in Japan": "JP",
+            "🇺🇸 US-CA": "US",
+            "jp02": "JP",
+            "🇬🇧 UK 1GB": "GB",
+        }
+        self.assertEqual(len(v3.CODES), 249)
+        for name, code in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(v3.upstream_region(name), code)
+
+    def test_unlisted_regions_are_selectable_and_unknowns_are_not_paired(self):
+        path = self.folder / "nodes.yaml"
+        doc = yaml.safe_load(path.read_bytes())
+        for node, name in zip(doc["proxies"], ["东京01", "🇵🇱", "Japan", "台湾 香港"]):
+            node["name"] = name
+        path.write_text(yaml.safe_dump(doc, allow_unicode=True))
+        (self.folder / "regions.json").unlink()
+        options = dict(regions="jp,pl,DE,TW")
+        scan = v3.scan(self.folder, **options)
+        self.assertEqual(scan["available"], ["JP", "PL"])
+        self.assertEqual(scan["unlabeled_fronts"], ["F4"])
+        self.assertEqual(
+            v3.scan(self.folder, **options, front_regions=["F4=TW"])["available"], ["JP", "PL", "TW"]
+        )
+        output = self.folder / "output.yaml"
+        report = v3.build(
+            self.folder,
+            output,
+            "en0",
+            None,
+            None,
+            measure=successful,
+            validate=lambda *args: {},
+            paths=options,
+            front_regions=["F4=TW"],
+            use=["openai=PL,JP", "claude=TW"],
+        )
+        self.assertEqual(list(report["groups"]["OpenAI 出口"]), ["PL 01", "日本 01"])
+        self.assertEqual(list(report["groups"]["Claude 出口"]), ["台湾 01"])
+        self.assertNotIn("德国", output.read_text())
+        self.assertEqual(v3.selection(["gemini"], {"JP"})["Google AI 出口"][2], ["JP"])
+        with self.assertRaises(v3.live.Stop):
+            v3.scan(self.folder, regions="ZZ")
+        with self.assertRaises(v3.live.Stop):
+            v3.scan(self.folder, **options, front_regions=["F1=HK"])
+
+    def test_validation_is_bound_while_the_default_export_is_portable(self):
+        def network(cat, settings, dns, core):
+            self.assertEqual(settings["interface-name"], "en7")
+            self.assertTrue(all(r.endswith("#en7") for r in dns["nameserver"]))
+            for alias in settings["fronts"]:
+                self.assertEqual(cat["fronts"][alias]["proxy"]["interface-name"], "en7")
+            return successful(cat, settings, dns, core)
+
+        portable = v3.generate(self.folder, "en7", measure=network)
+        self.assertNotIn(b"interface-name", portable.yaml)
+        self.assertNotIn(b"#en7", portable.yaml)
+        self.assertEqual(yaml.safe_load(portable.yaml)["tun"], {"auto-detect-interface": True})
+        self.assertEqual(portable.yaml, v3.generate(self.folder, "en0", measure=successful).yaml)
+        pinned = yaml.safe_load(
+            v3.generate(self.folder, "en7", measure=network, bind_interface=True).yaml
+        )
+        self.assertEqual(pinned["interface-name"], "en7")
+        self.assertNotIn("tun", pinned)
+        for node in pinned["proxies"]:
+            if not node.get("dialer-proxy"):
+                self.assertEqual(node["interface-name"], "en7")
+
+    def test_temporary_validation_binds_dns_and_relays_without_modifying_delivery(self):
+        from unittest.mock import patch
+        import standalone_probe
+
+        for bind in (False, True):
+            profile = v3.generate(self.folder, "en7", measure=successful, bind_interface=bind)
+            raw = profile.yaml
+
+            def capture(core, build, geo, original):
+                self.assertEqual(original, raw)
+                cfg, _ = build(iter(range(3000, 3010)).__next__)
+                self.assertEqual(cfg["interface-name"], "en7")
+                for key in ("nameserver", "proxy-server-nameserver"):
+                    for resolver in cfg["dns"][key]:
+                        self.assertTrue(resolver.endswith("#en7"))
+                        self.assertEqual(resolver.count("#"), 1)
+                for node in cfg["proxies"]:
+                    if not node.get("dialer-proxy"):
+                        self.assertEqual(node["interface-name"], "en7")
+                raise v3.live.Stop("captured test profile")
+
+            with patch.object(standalone_probe, "isolated", side_effect=capture):
+                with self.assertRaisesRegex(v3.live.Stop, "captured test profile"):
+                    standalone_probe.verify(profile, None, None, v3.ECHO, profile.hosts)
+            self.assertEqual(profile.yaml, raw)
+
+    def test_service_rules_stay_scoped_and_deduplicate_shared_api(self):
+        rules = yaml.safe_load(v3.generate(self.folder, "en0", measure=successful).yaml)["rules"]
+        for match, menu in [
+            ("DOMAIN-SUFFIX,openai.com", "OpenAI 出口"),
+            ("DOMAIN-SUFFIX,sora.com", "OpenAI 出口"),
+            ("DOMAIN-SUFFIX,anthropic.com", "Claude 出口"),
+            ("DOMAIN,aistudio.google.com", "Google AI 出口"),
+            ("DOMAIN,cloudcode-pa.googleapis.com", "Google AI 出口"),
+            ("DOMAIN,alkalimakersuite-pa.clients6.google.com", "Google AI 出口"),
+        ]:
+            rule = match + "," + menu
+            self.assertEqual(rules.count(rule), 1)
+            self.assertEqual(rules[rules.index(rule) - 1], "AND,((NETWORK,UDP),(" + match + ")),REJECT")
+        self.assertFalse(
+            any(
+                r.startswith(("DOMAIN-SUFFIX,googleapis.com,", "DOMAIN-SUFFIX,google.com,"))
+                for r in rules
+            )
+        )
+        gemini = v3.generate(self.folder, "en0", use=["gemini=SG"], measure=successful)
+        self.assertIn(
+            "DOMAIN,cloudcode-pa.googleapis.com,Google AI 出口", yaml.safe_load(gemini.yaml)["rules"]
+        )
 
     def test_runtime_must_match_real_selector_and_inner_path(self):
         from standalone_probe import check_routes
@@ -312,6 +485,10 @@ class Standalone(unittest.TestCase):
             return cfg, None
 
         with isolated(core, build, geo, result.yaml) as (_, api, _):
+            runtime = api("/configs")
+            self.assertFalse(runtime["tun"]["enable"])
+            self.assertTrue(runtime["tun"]["auto-detect-interface"])
+            self.assertFalse(runtime["interface-name"])
             initial = check_routes(profile, api("/proxies")["proxies"])
             self.assertEqual(initial["OpenAI 出口"], "新加坡 01")
             api("/proxies/" + quote("OpenAI 出口"), dict(name="新加坡 02"))

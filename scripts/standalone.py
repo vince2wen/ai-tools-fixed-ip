@@ -13,18 +13,44 @@ import tempfile
 import yaml
 
 import live
+from preview_config import DOMAINS as LEGACY_DOMAINS
+from regions import CODES, label as region_label, upstream_region
 from standalone_probe import measure, verify
 from live import ensure
 
-# Defaults for this workflow. Eligibility is separate from relay location.
-REGIONS = {"SG": "新加坡", "HK": "香港", "US": "美国"}
+# Preferences only. An explicit choice always takes precedence.
 GROUPS = {
     "OpenAI 出口": ("openai", ["openai"], ["SG", "US"]),
     "Claude 出口": ("claude", ["claude"], ["SG", "US"]),
     "Google AI 出口": ("google-ai", ["antigravity", "gemini"], ["HK", "SG", "US"]),
     "Google 搜索": ("search", ["search"], ["HK", "SG", "US"]),
 }
+CORE = Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
 ECHO = "https://api.ipify.org/"
+SHARED_GOOGLE_API = "cloudcode-pa.googleapis.com"
+# Keep the legacy installation and its rule comparisons unchanged. Google has
+# shared infrastructure, so use individual hosts there, never *.googleapis.com.
+DOMAINS = {
+    **LEGACY_DOMAINS,
+    "openai": {
+        "DOMAIN-SUFFIX": LEGACY_DOMAINS["openai"]["DOMAIN-SUFFIX"] + ("openai.com", "sora.com"),
+    },
+    "claude": {
+        "DOMAIN-SUFFIX": LEGACY_DOMAINS["claude"]["DOMAIN-SUFFIX"] + ("anthropic.com",),
+    },
+    "gemini": {
+        "DOMAIN": LEGACY_DOMAINS["gemini"]["DOMAIN"]
+        + (
+            "aistudio.google.com",
+            "ai.google.dev",
+            "alkalimakersuite-pa.clients6.google.com",
+            "webchannel-alkalimakersuite-pa.clients6.google.com",
+            "proactivebackend-pa.googleapis.com",
+            "bard.google.com",
+            SHARED_GOOGLE_API,
+        ),
+    },
+}
 CHECKS = {
     "openai": ("https://api.openai.com/v1/models", 401, "authentication"),
     "claude": ("https://api.anthropic.com/v1/models", 401, "authentication_error"),
@@ -50,12 +76,14 @@ LOCAL = ["DOMAIN,localhost,DIRECT", "DOMAIN-SUFFIX,local,DIRECT", "DOMAIN-SUFFIX
 @dataclass(repr=False)
 class Profile:
     yaml: bytes
-    # Private expectations for this run only. Never include them in the report.
+    # Keep the actual addresses out of the report.
     expected: dict
     report: dict
+    device: str
+    hosts: dict
 
 
-def network_dns(source, device):
+def network_dns(source, device=None):
     # Carry only resolvers, never import listeners, policies, hosts or hooks.
     dns = source.get("dns") or {}
     bootstrap = [
@@ -65,30 +93,32 @@ def network_dns(source, device):
     ]
     bootstrap = bootstrap or ["223.5.5.5", "119.29.29.29"]
 
-    def bound(kind):
+    suffix = "#" + device if device else ""
+
+    def resolvers_for(kind):
         resolvers = [
             v
             for v in dns.get(kind, [])
             if isinstance(v, str) and re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]+)?/[^#\s]*", v)
         ]
-        return [v + "#" + device for v in resolvers]
+        return [v + suffix for v in resolvers]
 
-    normal = bound("nameserver") or [v + "#" + device for v in bootstrap]
+    normal = resolvers_for("nameserver") or [v + suffix for v in bootstrap]
     return {
         "enable": True,
         "ipv6": False,
         "use-hosts": False,
         "use-system-hosts": False,
         "default-nameserver": bootstrap,
-        "proxy-server-nameserver": bound("proxy-server-nameserver") or normal[:],
+        "proxy-server-nameserver": resolvers_for("proxy-server-nameserver") or normal[:],
         "nameserver": normal,
     }
 
 
-def selection(use):
+def selection(use, available=None):
     """One ordered set of countries per menu. Both Google AI products share a menu."""
     if use is None:
-        return GROUPS
+        use = [key for key, _, _ in GROUPS.values()]
     selected = {}
     ensure(use, "至少选择一项服务")
     for item in use:
@@ -96,10 +126,14 @@ def selection(use):
         for label, (group, services, defaults) in GROUPS.items():
             if key != group and key not in services:
                 continue
-            regions = value.upper().split(",") if sep else defaults
+            regions = [r.strip().upper() for r in value.split(",")] if sep else defaults
+            if not sep and available is not None and not set(defaults).intersection(available):
+                alternatives = sorted(available - ({"HK"} if group in ("openai", "claude") else set()))
+                ensure(len(alternatives) == 1, label + " 没有可用的默认地区，请指定出口地区")
+                regions = alternatives
             ensure(
-                set(regions) <= set(defaults) and len(regions) == len(set(regions)),
-                label + " 只支持 " + "、".join(REGIONS[r] for r in defaults),
+                set(regions) <= CODES and len(regions) == len(set(regions)),
+                label + " 需要不重复的两位国家或地区代码",
             )
             enabled = services if group == key else [key]
             _, prior, priority = selected.get(label, (group, [], regions))
@@ -112,10 +146,15 @@ def selection(use):
     return selected
 
 
+def available_regions(cat):
+    return CODES.intersection(
+        (e["region"] for e in cat["exits"].values()),
+        (f["region"] for f in cat["fronts"].values()),
+    )
+
+
 def settings(cat, device, selected):
-    available = {e["region"] for e in cat["exits"].values()} & {
-        v["region"] for v in cat["fronts"].values()
-    }
+    available = available_regions(cat)
     missing = [
         label for label, (_, _, allowed) in selected.items() if not available.intersection(allowed)
     ]
@@ -147,11 +186,11 @@ def settings(cat, device, selected):
     return cfg
 
 
-def inventory(folder):
+def inventory(folder, front_regions=None):
     """Reject a provider reference or a names-only list before any network request."""
     incomplete = "请提供含完整节点信息的本地 Clash 导出文件"
     try:
-        cat = live.catalog(folder)
+        cat = live.catalog(folder, region_for_node=upstream_region)
     except (AttributeError, KeyError, TypeError, ValueError, yaml.YAMLError):
         raise live.Stop("请核对完整节点文件、固定 IP 列表和地区资料的格式") from None
     for alias, front in list(cat["fronts"].items()):
@@ -167,32 +206,55 @@ def inventory(folder):
             del cat["fronts"][alias]
     ensure(cat["fronts"], incomplete)
     ensure(cat["exits"], "固定 IP 列表中没有可用记录")
+    ensure(
+        all(e["region"] in CODES or e["region"] == "ZZ" for e in cat["exits"].values()),
+        "请核对固定 IP 列表中的两位地区代码",
+    )
+    for entry in front_regions or []:
+        alias, _, code = entry.upper().partition("=")
+        front = cat["fronts"].get(alias)
+        ensure(front and front["region"] == "ZZ" and code in CODES, "请仅为未知节点补充地区，如 F1=JP")
+        front["region"] = code
+    # The shared v2 test/ranking code otherwise applies its own fixed HK exclusion.
+    cat["user_regions"] = True
     return cat
 
 
-def generate(folder, device, *, measure=measure, core=None, use=None):
+def generate(
+    folder, device, *, measure=measure, core=None, use=None, front_regions=None, bind_interface=False
+):
     ensure(re.fullmatch("en[0-9]+", device), "请核对物理网络接口")
-    cat = inventory(folder)
-    dns = network_dns(yaml.safe_load(live.read(folder / "nodes.yaml")), device)
-    selected = selection(use)
+    cat = inventory(folder, front_regions)
+    source = yaml.safe_load(live.read(folder / "nodes.yaml"))
+    selected = selection(use, available_regions(cat))
     cfg = settings(cat, device, selected)
-    samples, daily = measure(cat, cfg, dns, core)
+    warnings = [
+        menu + " 选择了香港，请核对服务和账号的可用地区，建议优先使用其他可用地区。"
+        for menu, (key, _, regions) in selected.items()
+        if key in ("openai", "claude") and "HK" in regions and "HK" in cfg["regions"]
+    ]
+    samples, daily = measure(cat, cfg, network_dns(source, device), core)
     daily = [f for f in daily if f in cfg["daily"]]
     ensure(daily, "没有可用日常线路")
     plans = live.rank(cat, cfg, samples)
     missing = [label for label, (key, _, _) in selected.items() if plans[key]["blocked"]]
     ensure(not missing, "没有通过验证的线路，未生成文件：" + "、".join(missing))
-    return render(cat, cfg, dns, plans, daily, len(samples), selected)
+    dns = network_dns(source, device if bind_interface else None)
+    result = render(cat, cfg, dns, plans, daily, len(samples), selected, bind_interface)
+    result.report["warnings"] = warnings
+    return result
 
 
-def render(cat, cfg, dns, plans, daily, count, selected):
+def render(cat, cfg, dns, plans, daily, count, selected, bind_interface):
     proxies, groups, expected, pools = {}, {}, {}, {}
     health = live.health_url(cfg)
 
     def relay(f):
         row = cat["fronts"][f]
-        name = REGIONS[row["region"]] + " 中转 " + f
+        name = region_label(row["region"]) + " 中转 " + f
         proxies[name] = dict(row["proxy"], name=name)
+        if not bind_interface:
+            proxies[name].pop("interface-name", None)
         return name
 
     def pool(name, paths):
@@ -213,7 +275,8 @@ def render(cat, cfg, dns, plans, daily, count, selected):
         groups[label] = dict(name=label, type="select", proxies=options)
 
     labels = {}
-    for region, label in REGIONS.items():
+    for region in cfg["regions"]:
+        label = region_label(region)
         for i, e in enumerate(sorted(e for e, v in cat["exits"].items() if v["region"] == region), 1):
             labels[e] = f"{label} {i:02}"
 
@@ -243,7 +306,9 @@ def render(cat, cfg, dns, plans, daily, count, selected):
         options = [choice(e, routes[e], menu) for e in ordered]
         select(menu, options)
         report["groups"][menu] = {opt: len(routes[e]) for e, opt in zip(ordered, options)}
-        rules.extend(rule.replace("FixedIP/" + key, menu) for rule in live.service_rules({key: plan}))
+        # Antigravity and Gemini share one API host and always share this selector.
+        matches = live.service_rules({key: plan}, DOMAINS)
+        rules.extend(rule.replace("FixedIP/" + key, menu) for rule in dict.fromkeys(matches))
     everyday = [relay(f) for f in daily]
     select("日常上网", [pool("自动优选", everyday[:3])] + everyday)
     rules.extend(["GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,日常上网"])
@@ -252,14 +317,25 @@ def render(cat, cfg, dns, plans, daily, count, selected):
         "mixed-port": 7890,
         "allow-lan": False,
         "ipv6": False,
-        "interface-name": cfg["interface-name"],
         "dns": dns,
+        # A provider may use a gateway whose address differs from the public IP.
+        # Retain a comparison value in the single export, never guess from server.
+        "x-fixed-ip-sha256": {name: live.digest(ip.encode()) for name, ip in expected.items()},
         "proxies": list(proxies.values()),
         "proxy-groups": sorted(groups.values(), key=lambda g: g["type"] != "select"),
         "rules": rules,
     }
+    if bind_interface:
+        profile["interface-name"] = cfg["interface-name"]
+    else:
+        profile["tun"] = {"auto-detect-interface": True}
     raw = yaml.safe_dump(profile, sort_keys=False, allow_unicode=True, width=4096).encode()
-    return Profile(raw, expected, report)
+    hosts = {
+        menu: [host for s in services for host in HOSTS[s]]
+        for menu, (_, services, _) in selected.items()
+    }
+    hosts.update({k: HOSTS[k] for k in ("日常上网", "DIRECT")})
+    return Profile(raw, expected, report, cfg["interface-name"], hosts)
 
 
 def publish(path, data):
@@ -323,11 +399,11 @@ def materials(temp, *, folder=None, nodes=None, fixed=None, labels=None, regions
         live.save(temp / "regions.json", live.read(labels))
     elif regions is not None:
         rows = [n for n, line in enumerate(raw.decode("utf-8-sig").splitlines(), 1) if line.strip()]
-        codes = regions.upper().split(",")
+        codes = [r.strip().upper() for r in regions.split(",")]
         if len(codes) == 1:
             codes *= len(rows)
         ensure(
-            len(codes) == len(rows) and all(r in REGIONS for r in codes),
+            len(codes) == len(rows) and set(codes) <= CODES,
             "请提供一个共同地区，或按列表顺序标明每条固定 IP 的地区",
         )
         live.save(
@@ -336,13 +412,13 @@ def materials(temp, *, folder=None, nodes=None, fixed=None, labels=None, regions
         )
 
 
-def scan(folder, **paths):
+def scan(folder, *, front_regions=None, **paths):
     from collections import Counter
 
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
         materials(work, folder=folder, **paths)
-        cat = inventory(work)
+        cat = inventory(work, front_regions)
         rows = list(live.fixed_rows(work))
         if (work / "static-socks5.txt").is_file():
             numbers = [
@@ -359,14 +435,28 @@ def scan(folder, **paths):
     return dict(
         fronts=fronts,
         fixed=fixed,
-        available=[r for r in REGIONS if fronts[r] and fixed[r]],
+        available=sorted(available_regions(cat)),
+        unlabeled_fronts=[f for f, node in cat["fronts"].items() if node["region"] == "ZZ"],
         unlabeled_lines=[
             i for i, row in zip(numbers, rows) if (row.get("region_label") or "ZZ").upper() == "ZZ"
         ],
     )
 
 
-def build(folder, output, device, core, geo, *, measure=measure, validate=verify, use=None, paths=None):
+def build(
+    folder,
+    output,
+    device,
+    core,
+    geo,
+    *,
+    measure=measure,
+    validate=verify,
+    use=None,
+    paths=None,
+    front_regions=None,
+    bind_interface=False,
+):
     for directory in (folder, output.parent):
         if directory is None:
             continue
@@ -384,15 +474,18 @@ def build(folder, output, device, core, geo, *, measure=measure, validate=verify
     # Snapshot only these files. Old settings, profiles and observations are never consulted.
     with tempfile.TemporaryDirectory() as temp:
         materials(Path(temp), folder=folder, **(paths or {}))
-        profile = generate(Path(temp), device, measure=measure, core=core, use=use)
-    hosts = {
-        label: [host for s in services for host in HOSTS[s]]
-        for label, (_, services, _) in selection(use).items()
-    }
-    hosts.update({k: HOSTS[k] for k in ("日常上网", "DIRECT")})
-    verified = validate(profile, core, geo, ECHO, hosts)
+        profile = generate(
+            Path(temp),
+            device,
+            measure=measure,
+            core=core,
+            use=use,
+            front_regions=front_regions,
+            bind_interface=bind_interface,
+        )
+    verified = validate(profile, core, geo, ECHO, profile.hosts)
     publish(output, profile.yaml)
-    return dict(profile.report, **verified, device=device)
+    return dict(profile.report, **verified, device=device, bound_interface=bind_interface)
 
 
 def main():
@@ -402,6 +495,8 @@ def main():
     parser.add_argument("--fixed", type=Path)
     parser.add_argument("--labels", type=Path)
     parser.add_argument("--regions", help="一个共同地区或逐条地区，如 SG,SG,HK")
+    parser.add_argument("--front-region", action="append", help="补充未知节点的地区，如 F1=JP，可重复")
+    parser.add_argument("--bind-interface", action="store_true", help="导出时固定使用当前物理网卡")
     parser.add_argument("--scan", action="store_true", help="仅离线清点")
     parser.add_argument(
         "--use",
@@ -410,9 +505,7 @@ def main():
         help="可重复，如 openai=SG,US 或 gemini=HK",
     )
     parser.add_argument("--output", type=Path, help="写入新 YAML，不覆盖已有文件")
-    parser.add_argument(
-        "--core", type=Path, default=Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
-    )
+    parser.add_argument("--core", type=Path, default=CORE)
     parser.add_argument(
         "--geo-dir",
         type=Path,
@@ -423,7 +516,11 @@ def main():
     paths = dict(nodes=args.nodes, fixed=args.fixed, labels=args.labels, regions=args.regions)
     try:
         if args.scan:
-            print(json.dumps(scan(args.folder, **paths), ensure_ascii=False))
+            print(
+                json.dumps(
+                    scan(args.folder, front_regions=args.front_region, **paths), ensure_ascii=False
+                )
+            )
             return
         ensure(args.output, "请指定新配置的输出位置")
         ensure(
@@ -441,6 +538,8 @@ def main():
             args.geo_dir,
             use=args.use,
             paths=paths,
+            front_regions=args.front_region,
+            bind_interface=args.bind_interface,
         )
     except live.Stop as exc:
         parser.exit(2, str(exc) + "\n")
