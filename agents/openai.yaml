@@ -1,4 +1,4 @@
 interface:
   display_name: "给 AI 工具固定 IP"
-  short_description: "按所选地区测速并生成配置，手动导入 Clash 后检查分流、复测公网 IP。"
+  short_description: "为内置或自定义 AI 工具测速并生成配置，手动导入后检查分流和公网 IP。"
   default_prompt: "$ai-tools-fixed-ip 帮我为常用 AI 工具生成一份 Clash 固定 IP 配置，我来手动导入。"

@@ -1,4 +1,4 @@
-# Fixed IP for AI tools · v3.1
+# Fixed IP for AI tools · v4
 
 [简体中文](README.md) | **English**
 
@@ -10,7 +10,7 @@ This project supplies neither proxy nodes nor static IP addresses. Your existing
 
 ## Get started
 
-On macOS, use a complete v3.1 checkout as the `ai-tools-fixed-ip` Skill or point your agent at its `SKILL.md`. Keep any prior installation separate to avoid mixing versions.
+On macOS, Windows, or Linux, use a complete v4 checkout as the `ai-tools-fixed-ip` Skill or point your agent at its `SKILL.md`. Keep any prior installation separate to avoid mixing versions.
 
 ### Prompt to copy
 
@@ -29,6 +29,7 @@ Apply the following routing rules.
 - Claude and Claude Code should use a static IP in Singapore.
 - Antigravity and Gemini should use a static IP in Hong Kong.
 - Google Search should use a static IP in Hong Kong.
+- Cursor should use a static IP in the US.
 - Automatically select the best available relay for everyday browsing.
 
 Benchmark the routes, verify each group's exit IP, and generate a new Clash profile.
@@ -37,9 +38,19 @@ Save the file locally and tell me where to find it.
 I'll import it myself. Keep my current network settings unchanged.
 ```
 
-**Singapore and Hong Kong are examples.** Remove any tools you don't use and choose regions where you have both a relay and a static IP. Check that the service and your account support each region.
+**Singapore, Hong Kong, and the US are examples.** Remove any tools you don't use and choose regions where you have both a relay and a static IP. Check that the service and your account support each region.
 
 The agent recognizes flags, common Chinese and English place names, and abbreviations in node names. If your static IP list omits regions, provide the path to a companion region file or describe the regions in row order. To see your options first, send a separate message asking the agent to list matching regions offline without running network tests.
+
+## Add another tool
+
+Name each tool and its region in your prompt. For example, “Use the US for Grok and Perplexity, and Japan for Windsurf and Kiro.” Each of these tools gets a separate selector. The agent only tests selected tools and regions.
+
+**For an unlisted tool**, give its name and region, plus exact hostnames if you know them. The agent checks saved rules and vendor documentation first. If the available information is incomplete, it may ask you to use the desktop app while it briefly observes that app’s connections through Clash. It may need a website or hostnames if it cannot attribute the traffic reliably.
+
+Custom rules match exact hosts. After the checks pass, the agent can save the rules locally for reuse. The rule library excludes proxy credentials. Ask to skip saving if you prefer. Changing regions still requires the two input files and a fresh benchmark. See the [custom tool guide (in Chinese)](docs/services.md).
+
+Routing uses domains only. Two apps that reach the same host share its route. The Skill never downloads or refreshes proxy subscriptions.
 
 ## Import and verify (using Clash Verge as an example)
 
@@ -51,7 +62,7 @@ Once traffic is going through the client, send **“I've imported the profile. S
 
 The agent checks system proxy and TUN settings. It reports connections to primary service hosts separately from auxiliary traffic, incorrect routes, and missing observations. For instance, a Codex connection to `ab.chatgpt.com` alone is insufficient to confirm a primary connection.
 
-At the end, a temporary core replays each currently selected relay and static proxy to check the public IP. The report shows only the last segment. **An exit can match even if an app bypasses Clash.** The check leaves your active configuration untouched and never reads chat content. Ask for local observation only to skip outbound checks. Older exports still support observation. Regenerate and import with v3.1 for IP checks.
+At the end, a temporary core replays each currently selected relay and static proxy to check the public IP. The report shows only the last segment. **An exit can match even if an app bypasses Clash.** The check leaves your active configuration untouched and never reads chat content. Ask for local observation only to skip outbound checks. v3.1 profiles still support exit checks. Earlier profiles support observation only. Regenerate and import a new profile to recheck their IPs.
 
 ## Asking an agent to switch traffic after import
 
@@ -63,7 +74,7 @@ Switching live traffic is a separate task for your agent. These examples use Cla
 
 ### 2. Move system traffic to Clash before leaving an existing VPN
 
-> I imported the profile into Clash and my Mac is still using another VPN. Help me switch in stages.
+> I imported the profile into Clash and my computer is still using another VPN. Help me switch in stages.
 >
 > 1. Check which client currently routes my traffic and whether the two clients have conflicting TUN settings. Prepare a way to recover if I lose connectivity.
 > 2. Keep the old VPN running while you verify that Clash can connect independently and this agent session can continue through Clash. Set a per-app proxy if needed.
@@ -71,7 +82,7 @@ Switching live traffic is a separate task for your agent. These examples use Cla
 
 ### 3. Keep my VPN and route only selected command-line tools through Clash
 
-> Leave my VPN and macOS network settings untouched. I imported the profile into Clash. Check its local proxy port and set temporary proxy variables only for Claude Code and Codex terminal sessions. Check app connections and exit IPs separately.
+> Leave my VPN and system network settings untouched. I imported the profile into Clash. Check its local proxy port and set temporary proxy variables only for Claude Code and Codex terminal sessions. Check app connections and exit IPs separately.
 
 ### 4. Investigate an app missing from verification
 
@@ -88,9 +99,10 @@ Switching live traffic is a separate task for your agent. These examples use Cla
 
 ## Requirements and limits
 
-- The exported YAML uses the Mihomo (Clash Meta) format. Automated post-import checks currently support **Clash Verge Rev** on macOS.
-- You need Python 3.9+, PyYAML, Mihomo, geo data, `curl`, `lsof`, and `nettop`. The core and geo data default to Clash Verge Rev paths. Override these with `--core` and `--geo-dir`. See the [operator guide and tests (in Chinese)](docs/standalone.md).
+- The exported YAML uses the Mihomo (Clash Meta) format. Automated post-import checks support **Clash Verge Rev** on macOS, Windows, and Linux. Your user account needs access to the local core controller.
+- You need Python 3.9+, PyYAML, Mihomo, and geo data. macOS uses the built-in `lsof` and `nettop`. Linux and Windows require psutil 6+. Windows also requires pywin32. See the [operator guide and tests (in Chinese)](docs/standalone.md).
+- The five new tools and custom tools use TLS handshakes for connectivity tests. Host-only evidence is reported separately when app attribution is unavailable. Some desktop environments do not expose system proxy status.
 - The default export follows the current network. After switching between Wi-Fi, Ethernet, and a hotspot, try verifying again. Other VPNs or multiple interfaces may affect routing. Regenerate after a subscription update or if you explicitly bound an interface that changed.
 - Only use trusted inputs. The exported YAML contains plaintext proxy credentials. Keep it local and private. Connectivity checks do not guarantee account eligibility or model behavior.
 
-Legacy v2 installation, migration, and recovery tools remain available to existing users. The v3.1 workflow leaves them unused.
+Legacy v2 installation, migration, and recovery tools remain available to existing users. The v4 workflow leaves them unused.

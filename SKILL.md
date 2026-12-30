@@ -1,11 +1,11 @@
 ---
 name: ai-tools-fixed-ip
-description: 在 macOS 上按用户选择的地区，为 Codex、ChatGPT、Claude、Antigravity、Gemini、Google 搜索、Cursor、Grok、Perplexity、Windsurf、Kiro 或用户指定的其他软件和域名生成可手动导入的 Mihomo 配置。支持离线清点、测速，以及导入 Clash Verge Rev 后的分流验收和公网 IP 复测。
+description: 在 macOS、Windows 和 Linux 上按用户选择的地区，为 Codex、ChatGPT、Claude、Antigravity、Gemini、Google 搜索、Cursor、Grok、Perplexity、Windsurf、Kiro 或用户指定的其他软件和域名生成可手动导入的 Mihomo 配置。支持离线清点、测速，以及导入 Clash Verge Rev 后的分流验收和公网 IP 复测。
 ---
 
 默认交付一份本地文件。保留现有 Clash 和 VPN，不清空、导入、重载、切换或写入客户端，不改系统网络，不生成启动器或救援脚本。只用下文的 v4 入口。仓库中的旧版迁移和安装流程不参与。
 
-用户已经导入或只想验收时，直接看下方「验收」。只检查材料时做完清点就停。用用户的语言回答，只说需要的材料、软件与地区、结果和下一步。内部命令、参数、编号、证书选项不交给用户处理。
+用户已经导入或只想验收时，直接看下方「验收」。只检查材料时做完清点就停。用用户的语言回答，自动识别本机系统和运行环境。只说需要的材料、软件与地区、结果和下一步。内部命令、参数、编号、证书选项不交给用户处理。
 
 ## 生成
 
@@ -19,6 +19,6 @@ description: 在 macOS 上按用户选择的地区，为 Codex、ChatGPT、Claud
 
 ## 验收
 
-用户已导入 Clash Verge Rev 并要验收时，在使用软件的那台 Mac 上运行[验收](docs/standalone.md#验收)的 `observe.py start`。只读检查客户端，默认在观察结束时通过临时内核联网复测所选出口。用户只想看本机连接或不允许联网时加 `--passive`。收到 ready 后，根据系统代理和 TUN 状态简短提示可能的入口问题，应用也可以单独设置代理。让用户正常使用所选软件，回复「好了」就用本次编号执行 `finish`。不要另起一轮或重复确认。
+用户已导入 Clash Verge Rev 并要验收时，在使用软件的那台电脑上运行[验收](docs/standalone.md#验收)的 `observe.py start`。只读检查客户端，默认在观察结束时通过临时内核联网复测所选出口。用户只想看本机连接或不允许联网时加 `--passive`。收到 ready 后，根据系统代理和 TUN 状态简短提示可能的入口问题，应用也可以单独设置代理。让用户正常使用所选软件，回复「好了」就用本次编号执行 `finish`。不要另起一轮或重复确认。
 
 先报走错线路、IP 不符或未能核对的项目。分开讲应用连接和出口 IP。只有对应应用在主要域名上有新增双向流量，才说看到了该应用的主要连接。只看到登录、资源或 `ab.chatgpt.com` 等辅助连接，不能算 Codex 已通过。浏览器访问 ChatGPT 也不能代替 Codex。未观察到的项目保留为未知，不能断定走了旧 VPN。只报脱敏 IP。即使复测一致，也只证明复测时该线路的出口，不能证明每次对话都走了它。不代发模型请求，不读取聊天内容，不推断账号可用或模型已回复。
