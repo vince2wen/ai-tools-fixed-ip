@@ -19,7 +19,7 @@ def read_ip(port, auth):
     # A valid but unexpected IP is a result, not a reason to try another site.
     for url in ECHO_URLS:
         try:
-            status, _, _, body = probe.fetch(port, auth, url, "GET", timeout=5)
+            status, _, _, body = probe.fetch_https(port, auth, url, "GET", timeout=5)
             if status == 200 and b"%" not in body:
                 return ipaddress.ip_address(body.strip().decode("ascii"))
         except (ValueError, OSError, RuntimeError, subprocess.SubprocessError):

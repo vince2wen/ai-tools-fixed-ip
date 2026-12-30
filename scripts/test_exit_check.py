@@ -101,15 +101,15 @@ class Recheck(unittest.TestCase):
 
     def test_only_retry_an_unavailable_echo_not_a_valid_mismatch(self):
         reply = (200, 5, b"", b"192.0.2.9\n")
-        with patch.object(exit_check.probe, "fetch", side_effect=[reply]) as fetch:
+        with patch.object(exit_check.probe, "fetch_https", side_effect=[reply]) as fetch:
             self.assertEqual(str(exit_check.read_ip(5555, "private")), "192.0.2.9")
             fetch.assert_called_once()
-        with patch.object(exit_check.probe, "fetch", side_effect=[RuntimeError(), reply]) as fetch:
+        with patch.object(exit_check.probe, "fetch_https", side_effect=[RuntimeError(), reply]) as fetch:
             self.assertEqual(str(exit_check.read_ip(5555, "private")), "192.0.2.9")
             self.assertEqual(
                 [call.args[2] for call in fetch.call_args_list], list(exit_check.ECHO_URLS)
             )
-        with patch.object(exit_check.probe, "fetch", return_value=(200, 0, b"", b"<html>")):
+        with patch.object(exit_check.probe, "fetch_https", return_value=(200, 0, b"", b"<html>")):
             self.assertIsNone(exit_check.read_ip(5555, "private"))
 
     @unittest.skipUnless(os.getenv("TEST_CORE"), "requires TEST_CORE")
@@ -199,7 +199,7 @@ class Recheck(unittest.TestCase):
                     root = env.call_args.args[0]
                     sock = controller.call_args.args[0 if os.name == "nt" else 1]
             stack.enter_context(patch.object(observe, "controller_path", return_value=sock))
-            stack.enter_context(patch.dict(os.environ, CURL_CA_BUNDLE=str(cert)))
+            stack.enter_context(patch.dict(os.environ, SSL_CERT_FILE=str(cert)))
             stack.enter_context(
                 patch.object(exit_check, "ECHO_URLS", (f"https://127.0.0.1:{echo}/echo",))
             )
@@ -226,7 +226,7 @@ class Recheck(unittest.TestCase):
                 return call
 
             stack.enter_context(patch.object(exit_check, "check_paths", trace(exit_check.check_paths)))
-            stack.enter_context(patch.object(exit_check.probe, "fetch", trace(exit_check.probe.fetch)))
+            stack.enter_context(patch.object(exit_check.probe, "fetch_https", trace(exit_check.probe.fetch_https)))
             observe.worker(folder, export, root, 1, core)
             self.assertFalse(errors, errors)
             result = live.load(folder / "result")

@@ -1,6 +1,5 @@
 """Disposable Mihomo processes for the standalone generator. No active profile access."""
 
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import http.client
@@ -9,7 +8,6 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
-import ssl
 import statistics
 import subprocess
 import sys
@@ -109,16 +107,8 @@ def isolated(core, build, geo=None, raw=None):
 
 @contextmanager
 def tunnel(port, auth, host):
-    conn = http.client.HTTPSConnection(
-        "127.0.0.1", port, timeout=10, context=ssl.create_default_context()
-    )
-    try:
-        cred = "Basic " + base64.b64encode(auth.encode()).decode()
-        conn.set_tunnel(host, 443, headers={"Proxy-Authorization": cred})
-        conn.connect()
+    with probe.https_tunnel(port, auth, host) as conn:
         yield conn.sock.getsockname()[1]
-    finally:
-        conn.close()
 
 
 def listeners(batch, dns, allowed):
@@ -155,7 +145,7 @@ def daily_routes(cat, settings, dns, core, allowed):
             times = []
             for _ in range(3):
                 try:
-                    status, ms, _, _ = probe.fetch(
+                    status, ms, _, _ = probe.fetch_https(
                         row["listener"], full["local_auth"], full["echo"], "GET"
                     )
                     if status == 204:
@@ -187,7 +177,7 @@ def daily_routes(cat, settings, dns, core, allowed):
 def sample_chain(full, pair):
     shots = []
     for _ in range(3):
-        failure, results = probe.measure_round(full, pair, probe.fetch)
+        failure, results = probe.measure_round(full, pair, probe.fetch_https)
         shots.append((failure, results))
         if failure == "wrong-exit-or-echo":
             break
@@ -320,7 +310,7 @@ def verify(profile, core, geo, echo, hosts):
             result = probe.check_echo(
                 dict(echo=echo, local_auth=auth),
                 dict(port=ports[group], expected=profile.expected[label]),
-                probe.fetch,
+                probe.fetch_https,
             )
             ensure(not result, "固定出口回显未通过：" + group + " / " + label)
 

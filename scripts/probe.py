@@ -1,5 +1,10 @@
 """Probe only pre-bound, isolated loopback HTTP proxy listeners. Python 3.8+, curl."""
 import argparse
+import base64
+from contextlib import contextmanager
+import http.client
+import ssl
+import time
 import ipaddress
 import json
 import os
@@ -41,27 +46,44 @@ def validate(m):
     require(len({t["name"] for t in m["targets"]}) == len(m["targets"]))
 
 
+@contextmanager
+def https_tunnel(port, auth, host, target_port=443, timeout=10):
+    """Connect only through this private listener, never environment proxy/direct."""
+    conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout,
+                                       context=ssl.create_default_context())
+    try:
+        cred = base64.b64encode(auth.encode()).decode()
+        conn.set_tunnel(host, target_port, headers={"Proxy-Authorization": "Basic " + cred})
+        conn.connect()
+        yield conn
+    finally:
+        conn.close()
+
+
+def fetch_https(port, auth, url, method, *, timeout=10):
+    """Use the same TLS trust and proxy path for v4 health, service and IP checks."""
+    dest = urlsplit(url)
+    require(dest.scheme == "https" and dest.hostname and not dest.username and not dest.password)
+    require(method in ("TLS", "GET"))
+    start = time.monotonic()
+    try:
+        with https_tunnel(port, auth, dest.hostname, dest.port or 443, timeout) as conn:
+            if method == "TLS":
+                return None, round(1000 * (time.monotonic() - start)), b"", b""
+            conn.request("GET", dest.path or "/", headers={"Connection": "close"})
+            with conn.getresponse() as resp:
+                elapsed = round(1000 * (time.monotonic() - start))
+                body = resp.read(65537)
+                if len(body) > 65536:
+                    raise RuntimeError("response-too-large")
+                return resp.status, elapsed, resp.headers.as_bytes(), body
+    except (OSError, http.client.HTTPException) as exc:
+        raise RuntimeError(type(exc).__name__) from None
+
+
 def fetch(port, auth, url, method, *, timeout=10):
     if method == "TLS":
-        import base64
-        import http.client
-        import ssl
-        import time
-
-        # CONNECT + authenticated TLS only. Never send a model request or accept
-        # a guessed success marker from an arbitrary site.
-        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout,
-                                           context=ssl.create_default_context())
-        try:
-            cred = base64.b64encode(auth.encode()).decode()
-            conn.set_tunnel(urlsplit(url).hostname, 443, headers={"Proxy-Authorization": "Basic " + cred})
-            start = time.monotonic()
-            conn.connect()
-            return None, round(1000 * (time.monotonic() - start)), b"", b""
-        except (OSError, http.client.HTTPException):
-            raise RuntimeError("tls-failed") from None
-        finally:
-            conn.close()
+        return fetch_https(port, auth, url, method, timeout=timeout)
     cmd = ["curl", "-q", "--globoff", "--silent", "--config", "-", "--proxy", "http://127.0.0.1:%d" % port,
            "--noproxy", "", "--request", method, "--max-time", str(timeout), "--max-filesize", "65536",
            "--suppress-connect-headers", "-i", "-w", "\n%{http_code} %{time_starttransfer}", url]
