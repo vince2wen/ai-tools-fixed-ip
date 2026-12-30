@@ -151,7 +151,7 @@ class Recheck(unittest.TestCase):
                 def handle(self):
                     try:
                         super().handle()
-                    except ConnectionResetError:
+                    except (ConnectionResetError, BrokenPipeError):
                         # A successful TLS-only probe closes before any HTTP bytes.
                         if getattr(self, "raw_requestline", None):
                             raise
