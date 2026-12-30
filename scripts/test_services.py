@@ -180,3 +180,18 @@ class Services(unittest.TestCase):
         for app in ("safari", "chrome", "node", "python3", ""):
             with self.assertRaises(live.Stop):
                 observe.discover(get, app, 3, None, None)
+
+    def test_discovery_requires_stable_process_when_metadata_is_missing(self):
+        event = row("new", "app.example.org", "")
+        event["metadata"].update(sourceIP="127.0.0.1", sourcePort=59721, inboundPort=7890, network="tcp")
+        identified = {59721: (13, "futureai")}
+        for after, expected in [(identified, ["app.example.org"]),
+                                ({59721: (15, "futureai")}, []), ({}, [])]:
+            get = Mock(side_effect=[dict(connections=[]), dict(connections=[event]), dict(connections=[event])])
+            with patch.object(observe, "owners", side_effect=[identified, after]) as lookup:
+                actual = observe.discover(get, "futureai", 2, lambda: None,
+                                          Mock(side_effect=[False, True]), 7890)
+                self.assertEqual(actual, expected)
+                identify = lookup.call_args.kwargs["identify"]
+                self.assertEqual(identify("FutureAI.exe"), "futureai")
+                self.assertIsNone(identify("Safari"))

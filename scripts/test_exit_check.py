@@ -147,7 +147,16 @@ class Recheck(unittest.TestCase):
             )
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(cert, key)
-            server = ThreadingHTTPServer(("127.0.0.1", 0), Echo)
+            class TestEcho(Echo):
+                def handle(self):
+                    try:
+                        super().handle()
+                    except ConnectionResetError:
+                        # A successful TLS-only probe closes before any HTTP bytes.
+                        if getattr(self, "raw_requestline", None):
+                            raise
+
+            server = ThreadingHTTPServer(("127.0.0.1", 0), TestEcho)
             server.socket = ctx.wrap_socket(server.socket, server_side=True)
             echo = serve(stack, server)
 
@@ -203,6 +212,30 @@ class Recheck(unittest.TestCase):
             stack.enter_context(
                 patch.object(exit_check, "ECHO_URLS", (f"https://127.0.0.1:{echo}/echo",))
             )
+            # Exercise the same measurement routine used before delivery.
+            # Connect only to the ephemeral local HTTPS endpoint through both
+            # hops. A wrong IP must stop probing before any service is tested.
+            cat = standalone.inventory(folder)
+            pair = ["F1", next(iter(cat["exits"]))]
+            url = f"https://127.0.0.1:{echo}"
+            batch = dict(cat, pairs=[pair], echo=url + "/echo", targets=[
+                dict(name="model", url=url + "/models", method="GET",
+                     status=401, marker="authentication_required")])
+            listeners = standalone_probe.listeners(batch, {"enable": False}, set())
+            with standalone_probe.isolated(core, listeners) as ((_, full), _, _):
+                # TLS-only custom targets use 443 in production. The local
+                # test server must be free to choose an unprivileged port.
+                full["targets"].append(dict(name="extra", url=url + "/", method="TLS"))
+                shots = standalone_probe.sample_chain(full, full["pairs"][0])
+                self.assertEqual(len(shots), 3)
+                for error, checks in shots:
+                    self.assertIsNone(error)
+                    self.assertEqual(set(checks), {"model", "extra"})
+                    for ms, failure in checks.values():
+                        self.assertIsNone(failure)
+                        self.assertGreaterEqual(ms, 0)
+                wrong = dict(full["pairs"][0], expected="192.0.2.8")
+                self.assertEqual(standalone_probe.sample_chain(full, wrong), [("wrong-exit-or-echo", {})])
             (root / "profiles").mkdir()
             (root / "profiles.yaml").write_text(
                 "current: a\nitems: [{uid: a, type: local, file: a.yaml}]"

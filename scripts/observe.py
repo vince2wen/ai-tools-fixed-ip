@@ -66,6 +66,14 @@ def service_hosts(rules, menu, service, catalog=DEFAULT):
     return matches
 
 
+def client_port(meta, listener):
+    if (listener and meta.get("network") == "tcp" and meta.get("sourceIP") in ("127.0.0.1", "::1")
+            and str(meta.get("inboundPort")) == str(listener)
+            and str(meta.get("sourcePort", "")).isdigit()):
+        return int(meta["sourcePort"])
+    return None
+
+
 class Observation:
     """Retain at most one verdict per connection, not the controller response."""
 
@@ -145,15 +153,8 @@ class Observation:
             else:
                 process = m.get("processPath") or m.get("process")
                 app = app_label(process or "", self.catalog)
-                if (
-                    not process
-                    and host in self.catalog.items.get(service, {}).get("primary", ())
-                    and m.get("network") == "tcp"
-                    and m.get("sourceIP") in ("127.0.0.1", "::1")
-                    and str(m.get("inboundPort")) == str(self.port)
-                    and str(m.get("sourcePort", "")).isdigit()
-                ):
-                    port = int(m["sourcePort"])
+                port = client_port(m, self.port)
+                if not process and port and host in self.catalog.items.get(service, {}).get("primary", ()):
                     if before is None and uid not in self.verdicts:
                         needs_owner = True
                     elif before and after and port in before and before[port] == after.get(port):
@@ -331,10 +332,12 @@ def network_status(runtime):
     return dict(system_proxy=proxy, tun=status)
 
 
-def owners(port, catalog=DEFAULT):
+def owners(port, catalog=DEFAULT, identify=None):
     """Resolve missing process metadata without inspecting command-line arguments."""
+    if identify is None:
+        identify = lambda name: app_label(name, catalog)
     if platform.SYSTEM != "darwin":
-        return platform.owner_labels(port, lambda name: app_label(name, catalog))
+        return platform.owner_labels(port, identify)
     try:
         rows = command(
             "/usr/sbin/lsof",
@@ -367,7 +370,7 @@ def owners(port, catalog=DEFAULT):
     for row in names.splitlines():
         parts = row.split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
-            labels[int(parts[0])] = app_label(parts[1], catalog)
+            labels[int(parts[0])] = identify(parts[1])
     return {p: (pid, labels[pid]) for p, pid in clients.items() if labels.get(pid)}
 
 
@@ -442,11 +445,16 @@ def record(directory, status, **values):
     live.save(directory / "result", live.encode(dict(status=status, **values)))
 
 
-def discover(get, app, seconds, ready, finish):
+def discover(get, app, seconds, ready, finish, listener=None):
     """Return candidate hosts only, without URLs, paths, other apps or raw sessions."""
     ensure(APP.fullmatch(app) and not is_browser(app) and app not in
            {"browser", "python", "python3", "node", "electron", "java", "curl", "webview2", "msedgewebview2"},
            "请指定独立应用的进程名，网页工具请提供网址或官方域名")
+
+    def identify(process):
+        name = executable_name(process)
+        return app if name == app or name.startswith(app + " helper") else None
+
     def rows():
         return get("/connections").get("connections") or []
 
@@ -454,17 +462,44 @@ def discover(get, app, seconds, ready, finish):
     found = set()
     ready()
     deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline and not finish():
+    while time.monotonic() < deadline and not finish() and len(found) < 64:
+        pending = {}
         for row in rows():
             meta = row.get("metadata") or {}
-            name = executable_name(meta.get("processPath") or meta.get("process") or "")
-            if not row.get("id") or (name != app and not name.startswith(app + " helper")):
-                continue
-            up, down = baseline.get(row["id"], (0, 0))
+            process = meta.get("processPath") or meta.get("process")
+            uid = row.get("id")
             host = (meta.get("host") or "").lower().rstrip(".")
-            if (row.get("upload", 0) > up and row.get("download", 0) > down
-                    and valid_host(host) and len(found) < 64):
+            if not uid or not valid_host(host) or host in found:
+                continue
+            up, down = baseline.get(uid, (0, 0))
+            if row.get("upload", 0) <= up or row.get("download", 0) <= down:
+                continue
+            if process and identify(process):
                 found.add(host)
+                if len(found) == 64:
+                    break
+            elif not process:
+                port = client_port(meta, listener)
+                if port:
+                    pending[uid] = (port, host)
+        if pending:
+            before = owners(listener, identify=identify)
+            if before:
+                # A source port can be reused. Require the same connection and
+                # the same owning process on both sides of another sample.
+                current = rows()
+                after = owners(listener, identify=identify)
+                for row in current:
+                    uid = row.get("id")
+                    if uid not in pending or len(found) >= 64:
+                        continue
+                    port, host = pending[uid]
+                    meta = row.get("metadata") or {}
+                    if (port in before and before[port] == after.get(port)
+                            and port == client_port(meta, listener)
+                            and host == (meta.get("host") or "").lower().rstrip(".")
+                            and identify(meta.get("processPath") or meta.get("process") or app)):
+                        found.add(host)
         time.sleep(0.2)
     return sorted(found)
 
@@ -482,6 +517,7 @@ def worker(directory, export, root, seconds, core=CORE, passive=False, app=None)
             candidates = discover(
                 get, app, seconds, lambda: record(directory, "ready", passive=True),
                 lambda: (directory / "stop").exists(),
+                get("/configs").get("mixed-port"),
             )
             ensure(platform.control_identity(sock) == inode, "观察期间内核变化，未采用候选域名")
             record(directory, "complete", candidates=candidates)
