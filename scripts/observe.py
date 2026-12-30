@@ -14,68 +14,50 @@ import exit_check
 
 from live import ensure
 from regions import valid_choice
-from standalone import CORE, DOMAINS, LEGACY_DOMAINS, GROUPS, SHARED_GOOGLE_API
-
-# Hostnames can identify a connection to a service, never the contents of a TLS
-# request. Login, assets, feature flags and background updates are weaker evidence.
-PRIMARY = {
-    "openai": {"chatgpt.com", "api.openai.com"},
-    "claude": {"claude.ai", "api.anthropic.com"},
-    "antigravity": {
-        "antigravity.googleapis.com",
-        SHARED_GOOGLE_API,
-        "daily-cloudcode-pa.googleapis.com",
-    },
-    "gemini": {"gemini.google.com", "generativelanguage.googleapis.com", SHARED_GOOGLE_API},
-    "search": {"www.google.com", "google.com"},
-}
+from standalone import CORE, GROUPS
+from preview_config import DOMAINS as LEGACY_DOMAINS
+from services import APP, DEFAULT, EXTENSION, SHARED_GOOGLE_API, from_profile, valid_host
 
 
-def app_label(executable):
-    """Return only fixed labels. Never emit the user's executable name or path."""
-    v = executable.lower()
-    name = Path(v).name
-    for app in ("codex", "claude", "chatgpt", "antigravity", "gemini"):
-        if name == app or "/" + app + ".app/" in v or name.startswith(app + " helper"):
-            return app
-    if re.match(
-        r"^(google chrome|safari|firefox|microsoft edge|arc|brave browser|com\.apple\.webkit\.networking)(?:$| helper)",
+def executable_name(executable):
+    return executable.replace("\\", "/").casefold().rsplit("/", 1)[-1].removesuffix(".exe")
+
+
+def is_browser(name):
+    return re.match(
+        r"^(google chrome|chrome|chromium|safari|firefox|microsoft edge|msedge|arc|brave|brave browser|com\.apple\.webkit\.networking)(?:$| helper)",
         name,
-    ):
+    )
+
+
+def app_label(executable, catalog=DEFAULT):
+    """Process names provide evidence only. No routing rule depends on a process."""
+    name = executable_name(executable)
+    if is_browser(name):
         return "browser"
+    for app, label in catalog.apps.items():
+        if (name == app or "/" + app + ".app/" in executable.casefold()
+                or name.startswith(app + " helper")):
+            return label
     return None
 
 
-def evidence(service, host, app):
-    if host not in PRIMARY[service]:
+def evidence(service, host, app, catalog=DEFAULT):
+    item = catalog.items[service]
+    if host not in item["primary"]:
         return "auxiliary"
-    if service == "openai":
-        if app in ("codex", "chatgpt"):
-            return app
-        if app == "browser" and host != "api.openai.com":
-            return "chatgpt-web"
-    if service == "claude":
-        if app == "claude":
-            return app
-        if app == "browser" and host == "claude.ai":
-            return "claude-web"
-    if service == "antigravity" and app == "antigravity":
+    if app == "browser" and host in item.get("web", []):
+        return item.get("web_label", service + "-web")
+    if app and app in {catalog.apps[a] for a in item.get("apps", [])}:
         return app
-    if service == "gemini":
-        if app == "browser" and host == "gemini.google.com":
-            return "gemini-web"
-        if app == "gemini":
-            return app
-    if service == "search" and app == "browser":
-        return "google-web"
     return "route_only"
 
 
-def service_hosts(rules, menu, service):
+def service_hosts(rules, menu, service, catalog=DEFAULT):
     """Index only rules present in this export, including v3.0 exact API hosts."""
     matches = {}
-    for table in (LEGACY_DOMAINS, DOMAINS):
-        for kind, domains in table[service].items():
+    for table in (LEGACY_DOMAINS, catalog.domains):
+        for kind, domains in table.get(service, {}).items():
             for domain in domains:
                 if domain != SHARED_GOOGLE_API and f"{kind},{domain},{menu}" in rules:
                     matches[domain] = (service, kind == "DOMAIN-SUFFIX")
@@ -98,9 +80,10 @@ class Observation:
             if row.get("id")
         }
         rules = set(profile["rules"])
-        for menu, (_, services, _) in GROUPS.items():
+        self.catalog = from_profile(profile)
+        for menu, (_, services, _) in self.catalog.groups.items():
             for service in services:
-                hosts = service_hosts(rules, menu, service)
+                hosts = service_hosts(rules, menu, service, self.catalog)
                 if not hosts:
                     continue
                 self.matches.update(hosts)
@@ -159,10 +142,10 @@ class Observation:
                 result = "unexpected"
             else:
                 process = m.get("processPath") or m.get("process")
-                app = app_label(process or "")
+                app = app_label(process or "", self.catalog)
                 if (
                     not process
-                    and host in PRIMARY.get(service, ())
+                    and host in self.catalog.items.get(service, {}).get("primary", ())
                     and m.get("network") == "tcp"
                     and m.get("sourceIP") in ("127.0.0.1", "::1")
                     and str(m.get("inboundPort")) == str(self.port)
@@ -179,7 +162,7 @@ class Observation:
                     and app in self.expected
                 ):
                     service = app
-                result = "matched" if service in ("daily", "domestic") else evidence(service, host, app)
+                result = "matched" if service in ("daily", "domestic") else evidence(service, host, app, self.catalog)
                 if result not in ("matched", "auxiliary"):
                     self.paths.setdefault(menu, set()).update(paths.intersection(chain))
             prev = self.verdicts.get(uid)
@@ -222,8 +205,10 @@ def active_profile(export, root, get):
     # A client may drop an unknown extension when storing the imported copy.
     # Only the original export supplies the reference. Still compare every rule,
     # proxy, credential and setting, rejecting a conflicting reference as well.
-    if isinstance(imported, dict) and "x-fixed-ip-sha256" in source:
-        imported.setdefault("x-fixed-ip-sha256", source["x-fixed-ip-sha256"])
+    catalog = from_profile(source)
+    for field in ("x-fixed-ip-sha256", EXTENSION):
+        if isinstance(imported, dict) and field in source:
+            imported.setdefault(field, source[field])
     ensure(imported == source, "当前启用的配置与导出文件不同")
     deployed = yaml.safe_load(live.read(root / "clash-verge.yaml"))
     ensure(
@@ -269,8 +254,8 @@ def active_profile(export, root, get):
             "Clash 尚未加载相同的菜单和线路",
         )
         if group["type"] == "select":
-            if name in GROUPS:
-                ensure(valid_choice(choice, GROUPS), "无法识别固定出口")
+            if name != "日常上网":
+                ensure(name in catalog.groups and valid_choice(choice, catalog.groups), "无法识别固定出口")
             choices[name] = choice
     return {
         "profile": source,
@@ -337,7 +322,7 @@ def network_status(runtime):
     return dict(system_proxy=proxy, tun=status)
 
 
-def owners(port):
+def owners(port, catalog=DEFAULT):
     """Resolve missing process metadata without inspecting command-line arguments."""
     try:
         rows = command(
@@ -371,7 +356,7 @@ def owners(port):
     for row in names.splitlines():
         parts = row.split(None, 1)
         if len(parts) == 2 and parts[0].isdigit():
-            labels[int(parts[0])] = app_label(parts[1])
+            labels[int(parts[0])] = app_label(parts[1], catalog)
     return {p: (pid, labels[pid]) for p, pid in clients.items() if labels.get(pid)}
 
 
@@ -402,9 +387,9 @@ def watch(get, state, seconds, ready, finish, observed_paths=None):
         rows = connections()
         # Query the OS only for target connections with missing app metadata.
         if observation.sample(rows):
-            before = owners(port)
+            before = owners(port, observation.catalog)
             if before:
-                observation.sample(connections(), before, owners(port))
+                observation.sample(connections(), before, owners(port, observation.catalog))
         if time.monotonic() >= next_check:
             check_selection()
             next_check = time.monotonic() + 1
@@ -444,11 +429,46 @@ def record(directory, status, **values):
     live.save(directory / "result", live.encode(dict(status=status, **values)))
 
 
-def worker(directory, export, root, seconds, core=CORE, passive=False):
+def discover(get, app, seconds, ready, finish):
+    """Return candidate hosts only, without URLs, paths, other apps or raw sessions."""
+    ensure(APP.fullmatch(app) and not is_browser(app) and app not in
+           {"browser", "python", "python3", "node", "electron", "java", "curl", "webview2", "msedgewebview2"},
+           "请指定独立应用的进程名，网页工具请提供网址或官方域名")
+    def rows():
+        return get("/connections").get("connections") or []
+
+    baseline = {r["id"]: (r.get("upload", 0), r.get("download", 0)) for r in rows() if r.get("id")}
+    found = set()
+    ready()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline and not finish():
+        for row in rows():
+            meta = row.get("metadata") or {}
+            name = executable_name(meta.get("processPath") or meta.get("process") or "")
+            if not row.get("id") or (name != app and not name.startswith(app + " helper")):
+                continue
+            up, down = baseline.get(row["id"], (0, 0))
+            host = (meta.get("host") or "").lower().rstrip(".")
+            if (row.get("upload", 0) > up and row.get("download", 0) > down
+                    and valid_host(host) and len(found) < 64):
+                found.add(host)
+        time.sleep(0.2)
+    return sorted(found)
+
+
+def worker(directory, export, root, seconds, core=CORE, passive=False, app=None):
     try:
         sock = controller_path(root)
         inode = sock.stat().st_ino
         get = live.controller(root, sock)
+        if app is not None:
+            candidates = discover(
+                get, app, seconds, lambda: record(directory, "ready", passive=True),
+                lambda: (directory / "stop").exists(),
+            )
+            ensure(sock.stat().st_ino == inode, "观察期间内核变化，未采用候选域名")
+            record(directory, "complete", candidates=candidates)
+            return
         state = active_profile(export, root, get)
         network = network_status(state["runtime"])
         observed = {}
@@ -533,15 +553,19 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for op in ("start", "_worker"):
+    for op in ("start", "discover", "_worker"):
         cmd = commands.add_parser(op)
-        cmd.add_argument("export", type=Path)
+        if op == "discover":
+            cmd.add_argument("app", help="只观察指定桌面应用的候选域名")
+        else:
+            cmd.add_argument("export", type=Path)
         cmd.add_argument("--verge-dir", type=Path, default=VERGE_DIR)
         cmd.add_argument("--seconds", type=int, default=180)
         cmd.add_argument("--core", type=Path, default=CORE, help="出口复测使用的 Mihomo 内核")
         cmd.add_argument("--passive", action="store_true", help="只观察，不发起公网 IP 复测")
         if op == "_worker":
             cmd.add_argument("token")
+            cmd.add_argument("--app")
     commands.add_parser("finish").add_argument("token")
     args = parser.parse_args()
     os.umask(0o077)
@@ -557,8 +581,9 @@ def main():
             if args.action == "_worker":
                 directory = session(args.token)
                 verify_directory(directory)
-                worker(directory, args.export, root, args.seconds, args.core, args.passive)
+                worker(directory, args.export, root, args.seconds, args.core, args.passive, args.app)
                 return
+            discovering = args.action == "discover"
             token = secrets.token_hex(12)
             directory = session(token)
             directory.mkdir(mode=0o700)
@@ -568,7 +593,7 @@ def main():
                     "-B",
                     str(Path(__file__).resolve()),
                     "_worker",
-                    str(args.export.absolute()),
+                    str(root if discovering else args.export.absolute()),
                     token,
                     "--verge-dir",
                     str(root),
@@ -577,6 +602,7 @@ def main():
                     "--core",
                     str(args.core.absolute()),
                     *(["--passive"] if args.passive else []),
+                    *(["--app", executable_name(args.app)] if discovering else []),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

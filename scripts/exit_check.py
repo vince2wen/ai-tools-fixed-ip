@@ -8,7 +8,8 @@ import subprocess
 
 import live
 import probe
-from standalone import ECHO, GROUPS
+from standalone import ECHO
+from services import from_profile
 from standalone_probe import isolated
 
 ECHO_URLS = (ECHO, "https://checkip.amazonaws.com/")
@@ -64,7 +65,7 @@ def check_paths(core, profile, paths):
         return cfg, ports
 
     with isolated(core, build) as (ports, _, _):
-        with ThreadPoolExecutor(max_workers=len(ports)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(ports), 6)) as pool:
             pending = {leaf: pool.submit(read_ip, port, auth) for leaf, port in ports.items()}
             return {leaf: job.result() for leaf, job in pending.items()}
 
@@ -77,8 +78,9 @@ def recheck(state, observed, core, passive=False):
     if not isinstance(expected, dict):
         expected = {}
     report, paths, selected = {}, {}, {}
+    groups = from_profile(profile).groups
     for menu, choice in state["choices"].items():
-        if menu not in GROUPS:
+        if menu not in groups:
             continue
         pool = state["menus"][choice]
         leaf = pool["now"]

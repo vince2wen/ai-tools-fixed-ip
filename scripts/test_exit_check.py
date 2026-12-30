@@ -170,7 +170,11 @@ class Recheck(unittest.TestCase):
                 f"127.0.0.1,{gateway},u,test-password,192.0.2.4,socks5,JP\n"
             )
             # Synthetic speed results only. Observe and recheck with two real Mihomo cores.
-            profile = standalone.generate(folder, "en0", measure=successful, use=["openai=JP"])
+            from services import Catalog
+            profile = standalone.generate(
+                folder, "en0", measure=successful, use=["openai=JP", "cursor=JP", "extra=JP"],
+                catalog=Catalog({"extra": {"primary": ["ai.example.org"]}}),
+            )
             source = yaml.safe_load(profile.yaml)
             self.assertNotIn(b"192.0.2.4", profile.yaml)
             source["dns"] = {"enable": False}
@@ -209,6 +213,8 @@ class Recheck(unittest.TestCase):
                 dict(selected="日本 01", status="matched", masked_ip="x.x.x.4", observed_path="unseen"),
             )
             self.assertFalse(result["services"]["openai"]["apps"])
+            self.assertEqual(result["exits"]["extra 出口"]["status"], "matched")
+            self.assertEqual(result["exits"]["Cursor 出口"]["status"], "matched")
             self.assertEqual(api("/proxies")["proxies"]["OpenAI 出口"]["now"], "日本 01")
             self.assertEqual((root / "clash-verge.yaml").read_bytes(), raw)
             for secret in ("192.0.2.", "127.0.0.", "test-password", "test:private"):

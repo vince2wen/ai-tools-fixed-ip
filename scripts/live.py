@@ -184,6 +184,7 @@ def inherited_fronts(cat, cfg, active=None):
 
 
 def validate(cat, cfg):
+    services = set(cat.get("service_ids", DOMAINS))
     ensure(
         set(cfg)
         <= {
@@ -246,7 +247,7 @@ def validate(cat, cfg):
         )
         items = group["services"]
         unique_strings(items)
-        ensure(items and used.isdisjoint(items) and set(items) <= DOMAINS.keys(), "服务不存在或重复分组")
+        ensure(items and used.isdisjoint(items) and set(items) <= services, "服务不存在或重复分组")
         used.update(items)
     for f, r in cfg.get("front_regions", {}).items():
         ensure(f in cat["fronts"] and re.fullmatch("[A-Z]{2}", r), "检查前置地区")
@@ -266,7 +267,7 @@ def validate(cat, cfg):
     ensure(cat["exits"], "未发现静态代理材料，无法固定出口")
     for region, allowed in cfg["approved"].items():
         unique_strings(allowed)
-        ensure(re.fullmatch("[A-Z]{2}", region) and set(allowed) <= DOMAINS.keys(), "检查地区资格")
+        ensure(re.fullmatch("[A-Z]{2}", region) and set(allowed) <= services, "检查地区资格")
     ensure(
         all(not t["url"].split("/")[2].endswith(".example") for t in cfg["targets"]),
         "示例探测地址不可用于实测，请先核对端点与响应标记",

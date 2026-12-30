@@ -1,0 +1,71 @@
+{
+  "openai": {
+    "menu": "OpenAI 出口", "default": ["SG", "US"],
+    "aliases": ["codex", "chatgpt"], "apps": ["codex", "chatgpt"],
+    "suffix": ["chatgpt.com", "chatgpt.site", "oaistatic.com", "oaiusercontent.com", "openai.com", "sora.com"],
+    "primary": ["api.openai.com", "chatgpt.com"],
+    "web": ["chatgpt.com"], "web_label": "chatgpt-web",
+    "check": ["https://api.openai.com/v1/models", 401, "authentication"]
+  },
+  "claude": {
+    "menu": "Claude 出口", "default": ["SG", "US"],
+    "aliases": ["claude-code", "claude code"], "apps": ["claude"],
+    "suffix": ["claude.ai", "claude.com", "claudeusercontent.com", "claudeassets.com", "anthropic.com"],
+    "primary": ["api.anthropic.com", "claude.ai"], "web": ["claude.ai"],
+    "check": ["https://api.anthropic.com/v1/models", 401, "authentication_error"]
+  },
+  "antigravity": {
+    "menu": "Google AI 出口", "group": "google-ai", "default": ["HK", "SG", "US"],
+    "apps": ["antigravity"], "suffix": ["antigravity.google"],
+    "primary": ["antigravity.googleapis.com", "cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com"],
+    "verify": ["antigravity.google", "cloudcode-pa.googleapis.com"],
+    "check": ["https://antigravity.google/robots.txt", 200, "user-agent:"]
+  },
+  "gemini": {
+    "menu": "Google AI 出口", "group": "google-ai", "default": ["HK", "SG", "US"],
+    "apps": ["gemini"], "aliases": ["gemini-cli", "ai-studio"],
+    "primary": ["gemini.google.com", "generativelanguage.googleapis.com", "cloudcode-pa.googleapis.com"],
+    "extra": ["aistudio.google.com", "ai.google.dev", "alkalimakersuite-pa.clients6.google.com", "proactivebackend-pa.googleapis.com", "webchannel-alkalimakersuite-pa.clients6.google.com", "bard.google.com"],
+    "web": ["gemini.google.com"],
+    "verify": ["gemini.google.com", "generativelanguage.googleapis.com"],
+    "check": ["https://gemini.google.com/robots.txt", 200, "gemini"]
+  },
+  "search": {
+    "menu": "Google 搜索", "default": ["HK", "SG", "US"],
+    "aliases": ["google-search", "google 搜索"],
+    "primary": ["google.com", "www.google.com"], "web": ["google.com", "www.google.com"],
+    "web_label": "google-web", "verify": ["www.google.com"],
+    "check": ["https://www.google.com/robots.txt", 200, "user-agent:"]
+  },
+  "cursor": {
+    "menu": "Cursor 出口", "apps": ["cursor"],
+    "suffix": ["cursor.sh", "cursor.com"],
+    "primary": ["api2.cursor.sh", "api3.cursor.sh", "api4.cursor.sh", "api5.cursor.sh", "agent.api5.cursor.sh", "agentn.api5.cursor.sh", "agent.us.api5.cursor.sh", "agentn.us.api5.cursor.sh", "agent.global.api5.cursor.sh", "agentn.global.api5.cursor.sh"],
+    "verify": ["api2.cursor.sh"]
+  },
+  "grok": {
+    "menu": "Grok 出口", "apps": ["grok"],
+    "suffix": ["grok.com"], "extra": ["accounts.x.ai"],
+    "primary": ["grok.com", "api.x.ai"], "web": ["grok.com"],
+    "verify": ["grok.com"]
+  },
+  "perplexity": {
+    "menu": "Perplexity 出口", "apps": ["perplexity"], "aliases": ["pplx"],
+    "suffix": ["perplexity.ai"],
+    "primary": ["www.perplexity.ai", "perplexity.ai", "api.perplexity.ai"],
+    "web": ["www.perplexity.ai", "perplexity.ai"],
+    "verify": ["www.perplexity.ai"]
+  },
+  "windsurf": {
+    "menu": "Windsurf 出口", "apps": ["windsurf", "language_server_macos_arm", "language_server_macos_x64", "language_server_linux_x64", "language_server_windows_x64"],
+    "suffix": ["windsurf.com", "codeium.com", "codeiumdata.com"],
+    "primary": ["server.codeium.com", "server.self-serve.windsurf.com"],
+    "verify": ["server.codeium.com"]
+  },
+  "kiro": {
+    "menu": "Kiro 出口", "apps": ["kiro", "kiro-cli", "kiro-cli-chat"],
+    "suffix": ["kiro.dev"],
+    "primary": ["runtime.us-east-1.kiro.dev", "runtime.eu-central-1.kiro.dev", "q.us-east-1.amazonaws.com", "q.eu-central-1.amazonaws.com"],
+    "verify": ["runtime.us-east-1.kiro.dev"]
+  }
+}

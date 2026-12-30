@@ -31,12 +31,37 @@ def validate(m):
         ports.add(p["port"])
         names.add(p["name"])
     for t in m["targets"]:
-        require(https(t["url"]) and alias(t["name"]) and t["method"] in ("GET", "OPTIONS"))
+        require(https(t["url"]) and alias(t["name"]))
+        if t["method"] == "TLS":
+            require(t.keys() == {"name", "url", "method"} and
+                    t["url"] == "https://" + urlsplit(t["url"]).hostname + "/")
+            continue
+        require(t["method"] in ("GET", "OPTIONS"))
         require(t["status"] in (200, 204, 401, 403, 405) and isinstance(t["marker"], str) and t["marker"])
     require(len({t["name"] for t in m["targets"]}) == len(m["targets"]))
 
 
 def fetch(port, auth, url, method, *, timeout=10):
+    if method == "TLS":
+        import base64
+        import http.client
+        import ssl
+        import time
+
+        # CONNECT + authenticated TLS only. Never send a model request or accept
+        # a guessed success marker from an arbitrary site.
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=timeout,
+                                           context=ssl.create_default_context())
+        try:
+            cred = base64.b64encode(auth.encode()).decode()
+            conn.set_tunnel(urlsplit(url).hostname, 443, headers={"Proxy-Authorization": "Basic " + cred})
+            start = time.monotonic()
+            conn.connect()
+            return None, round(1000 * (time.monotonic() - start)), b"", b""
+        except (OSError, http.client.HTTPException):
+            raise RuntimeError("tls-failed") from None
+        finally:
+            conn.close()
     cmd = ["curl", "-q", "--globoff", "--silent", "--config", "-", "--proxy", "http://127.0.0.1:%d" % port,
            "--noproxy", "", "--request", method, "--max-time", str(timeout), "--max-filesize", "65536",
            "--suppress-connect-headers", "-i", "-w", "\n%{http_code} %{time_starttransfer}", url]
@@ -79,7 +104,10 @@ def measure_round(m, p, request):
     for target in m["targets"]:
         try:
             status, ms, headers, body = request(*args, target["url"], target["method"])
-            if status != target["status"] or target["marker"].lower().encode() not in (headers+b"\n"+body).lower():
+            if target["method"] == "TLS":
+                if status is not None:
+                    raise RuntimeError("tls-failed")
+            elif status != target["status"] or target["marker"].lower().encode() not in (headers+b"\n"+body).lower():
                 raise RuntimeError("unexpected-%s" % status)
             targets[target["name"]] = (ms, None)
         except RuntimeError as exc:

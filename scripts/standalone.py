@@ -13,51 +13,14 @@ import tempfile
 import yaml
 
 import live
-from preview_config import DOMAINS as LEGACY_DOMAINS
+import services as registry
 from regions import CODES, label as region_label, upstream_region
 from standalone_probe import measure, verify
 from live import ensure
 
-# Preferences only. An explicit choice always takes precedence.
-GROUPS = {
-    "OpenAI 出口": ("openai", ["openai"], ["SG", "US"]),
-    "Claude 出口": ("claude", ["claude"], ["SG", "US"]),
-    "Google AI 出口": ("google-ai", ["antigravity", "gemini"], ["HK", "SG", "US"]),
-    "Google 搜索": ("search", ["search"], ["HK", "SG", "US"]),
-}
+GROUPS = registry.DEFAULT.groups
 CORE = Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
 ECHO = "https://api.ipify.org/"
-SHARED_GOOGLE_API = "cloudcode-pa.googleapis.com"
-# Keep the legacy installation and its rule comparisons unchanged. Google has
-# shared infrastructure, so use individual hosts there, never *.googleapis.com.
-DOMAINS = {
-    **LEGACY_DOMAINS,
-    "openai": {
-        "DOMAIN-SUFFIX": LEGACY_DOMAINS["openai"]["DOMAIN-SUFFIX"] + ("openai.com", "sora.com"),
-    },
-    "claude": {
-        "DOMAIN-SUFFIX": LEGACY_DOMAINS["claude"]["DOMAIN-SUFFIX"] + ("anthropic.com",),
-    },
-    "gemini": {
-        "DOMAIN": LEGACY_DOMAINS["gemini"]["DOMAIN"]
-        + (
-            "aistudio.google.com",
-            "ai.google.dev",
-            "alkalimakersuite-pa.clients6.google.com",
-            "webchannel-alkalimakersuite-pa.clients6.google.com",
-            "proactivebackend-pa.googleapis.com",
-            "bard.google.com",
-            SHARED_GOOGLE_API,
-        ),
-    },
-}
-CHECKS = {
-    "openai": ("https://api.openai.com/v1/models", 401, "authentication"),
-    "claude": ("https://api.anthropic.com/v1/models", 401, "authentication_error"),
-    "antigravity": ("https://antigravity.google/robots.txt", 200, "user-agent:"),
-    "gemini": ("https://gemini.google.com/robots.txt", 200, "gemini"),
-    "search": ("https://www.google.com/robots.txt", 200, "user-agent:"),
-}
 LOCAL = ["DOMAIN,localhost,DIRECT", "DOMAIN-SUFFIX,local,DIRECT", "DOMAIN-SUFFIX,lan,DIRECT"] + [
     ("IP-CIDR6" if ":" in block else "IP-CIDR") + "," + block + ",DIRECT,no-resolve"
     for block in (
@@ -115,15 +78,16 @@ def network_dns(source, device=None):
     }
 
 
-def selection(use, available=None):
+def selection(use, available=None, catalog=registry.DEFAULT):
     """One ordered set of countries per menu. Both Google AI products share a menu."""
     if use is None:
-        use = [key for key, _, _ in GROUPS.values()]
+        use = [key for key, _, defaults in catalog.groups.values() if defaults]
     selected = {}
     ensure(use, "至少选择一项服务")
     for item in use:
         key, sep, value = item.partition("=")
-        for label, (group, services, defaults) in GROUPS.items():
+        key = catalog.aliases.get(key.casefold(), key.casefold())
+        for label, (group, services, defaults) in catalog.groups.items():
             if key != group and key not in services:
                 continue
             regions = [r.strip().upper() for r in value.split(",")] if sep else defaults
@@ -135,6 +99,7 @@ def selection(use, available=None):
                 set(regions) <= CODES and len(regions) == len(set(regions)),
                 label + " 需要不重复的两位国家或地区代码",
             )
+            ensure(regions, label + " 请指定地区")
             enabled = services if group == key else [key]
             _, prior, priority = selected.get(label, (group, [], regions))
             ensure(priority == regions, "Antigravity 和 Gemini 共用菜单，请选择相同的出口地区")
@@ -143,6 +108,7 @@ def selection(use, available=None):
             break
         else:
             raise live.Stop("请核对所选软件名称")
+    catalog.check_selection(selected)
     return selected
 
 
@@ -153,7 +119,7 @@ def available_regions(cat):
     )
 
 
-def settings(cat, device, selected):
+def settings(cat, device, selected, catalog=registry.DEFAULT):
     available = available_regions(cat)
     missing = [
         label for label, (_, _, allowed) in selected.items() if not available.intersection(allowed)
@@ -170,15 +136,12 @@ def settings(cat, device, selected):
             for r in regions
         },
         echo=ECHO,
-        targets=[
-            dict(name=s, url=url, method="GET", status=status, marker=marker)
-            for s, (url, status, marker) in CHECKS.items()
-            if s in enabled
-        ],
+        targets=[catalog.target(s) for s in catalog.items if s in enabled],
         fronts=fronts,
         daily=fronts,
         subscription_tls="original",
     )
+    cat["service_ids"] = sorted(enabled)
     cfg["interface-name"] = device
     live.validate(cat, cfg)
     for f in fronts:
@@ -221,13 +184,14 @@ def inventory(folder, front_regions=None):
 
 
 def generate(
-    folder, device, *, measure=measure, core=None, use=None, front_regions=None, bind_interface=False
+    folder, device, *, measure=measure, core=None, use=None, front_regions=None, bind_interface=False,
+    catalog=registry.DEFAULT,
 ):
     ensure(re.fullmatch("en[0-9]+", device), "请核对物理网络接口")
     cat = inventory(folder, front_regions)
     source = yaml.safe_load(live.read(folder / "nodes.yaml"))
-    selected = selection(use, available_regions(cat))
-    cfg = settings(cat, device, selected)
+    selected = selection(use, available_regions(cat), catalog)
+    cfg = settings(cat, device, selected, catalog)
     warnings = [
         menu + " 选择了香港，请核对服务和账号的可用地区，建议优先使用其他可用地区。"
         for menu, (key, _, regions) in selected.items()
@@ -240,12 +204,12 @@ def generate(
     missing = [label for label, (key, _, _) in selected.items() if plans[key]["blocked"]]
     ensure(not missing, "没有通过验证的线路，未生成文件：" + "、".join(missing))
     dns = network_dns(source, device if bind_interface else None)
-    result = render(cat, cfg, dns, plans, daily, len(samples), selected, bind_interface)
+    result = render(cat, cfg, dns, plans, daily, len(samples), selected, bind_interface, catalog)
     result.report["warnings"] = warnings
     return result
 
 
-def render(cat, cfg, dns, plans, daily, count, selected, bind_interface):
+def render(cat, cfg, dns, plans, daily, count, selected, bind_interface, catalog):
     proxies, groups, expected, pools = {}, {}, {}, {}
     health = live.health_url(cfg)
 
@@ -307,7 +271,7 @@ def render(cat, cfg, dns, plans, daily, count, selected, bind_interface):
         select(menu, options)
         report["groups"][menu] = {opt: len(routes[e]) for e, opt in zip(ordered, options)}
         # Antigravity and Gemini share one API host and always share this selector.
-        matches = live.service_rules({key: plan}, DOMAINS)
+        matches = live.service_rules({key: plan}, catalog.domains)
         rules.extend(rule.replace("FixedIP/" + key, menu) for rule in dict.fromkeys(matches))
     everyday = [relay(f) for f in daily]
     select("日常上网", [pool("自动优选", everyday[:3])] + everyday)
@@ -325,16 +289,19 @@ def render(cat, cfg, dns, plans, daily, count, selected, bind_interface):
         "proxy-groups": sorted(groups.values(), key=lambda g: g["type"] != "select"),
         "rules": rules,
     }
+    custom = catalog.subset(selected)
+    if custom:
+        profile[registry.EXTENSION] = custom
     if bind_interface:
         profile["interface-name"] = cfg["interface-name"]
     else:
         profile["tun"] = {"auto-detect-interface": True}
     raw = yaml.safe_dump(profile, sort_keys=False, allow_unicode=True, width=4096).encode()
     hosts = {
-        menu: [host for s in services for host in HOSTS[s]]
+        menu: [host for s in services for host in catalog.hosts[s]]
         for menu, (_, services, _) in selected.items()
     }
-    hosts.update({k: HOSTS[k] for k in ("日常上网", "DIRECT")})
+    hosts.update({"日常上网": ["www.gstatic.com"], "DIRECT": ["www.baidu.com"]})
     return Profile(raw, expected, report, cfg["interface-name"], hosts)
 
 
@@ -345,23 +312,6 @@ def publish(path, data):
         staging.flush()
         os.fsync(staging.fileno())
         os.link(staging.name, path)
-
-
-HOSTS = {
-    "openai": ["api.openai.com", "chatgpt.com"],
-    "claude": ["api.anthropic.com", "claude.ai"],
-    "antigravity": [
-        "antigravity.google",
-        "cloudcode-pa.googleapis.com",
-    ],
-    "gemini": [
-        "gemini.google.com",
-        "generativelanguage.googleapis.com",
-    ],
-    "search": ["www.google.com"],
-    "日常上网": ["www.gstatic.com"],
-    "DIRECT": ["www.baidu.com"],
-}
 
 
 def primary_device():
@@ -456,8 +406,11 @@ def build(
     paths=None,
     front_regions=None,
     bind_interface=False,
+    custom_file=None,
+    domains=None,
+    library=None,
 ):
-    for directory in (folder, output.parent):
+    for directory in (folder, output.parent, library.parent if library else None):
         if directory is None:
             continue
         ensure(
@@ -471,6 +424,10 @@ def build(
             "请在代码仓库外处理私有材料",
         )
     ensure(not output.exists() and not output.is_symlink(), "请指定新的输出文件，已有文件将保留")
+    if library:
+        ensure(library.name == "services.local.json" and not library.is_symlink()
+               and library.resolve() != output.resolve(), "请使用独立的私有规则库 services.local.json")
+    catalog, cached = registry.load_catalog(custom_file, domains, library)
     # Snapshot only these files. Old settings, profiles and observations are never consulted.
     with tempfile.TemporaryDirectory() as temp:
         materials(Path(temp), folder=folder, **(paths or {}))
@@ -482,15 +439,29 @@ def build(
             use=use,
             front_regions=front_regions,
             bind_interface=bind_interface,
+            catalog=catalog,
         )
     verified = validate(profile, core, geo, ECHO, profile.hosts)
     publish(output, profile.yaml)
+    if library:
+        added = yaml.safe_load(profile.yaml).get(registry.EXTENSION, {})
+        if added:
+            try:
+                current = live.load(library) if library.exists() else {}
+                ensure(current == cached, "规则库已更新")
+                live.save(library, live.encode({**cached, **added}))
+            except (OSError, ValueError, live.Stop):
+                profile.report["warnings"].append("配置已生成，但未能保存本地规则，请保留自定义规则文件")
     return dict(profile.report, **verified, device=device, bound_interface=bind_interface)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", nargs="?", type=Path, help="原始材料所在的私有目录")
+    parser.add_argument("--domain", action="append", help="仅匹配指定域名，如 tool=api.example.org")
+    parser.add_argument("--custom", type=Path, help="本次自定义工具 JSON")
+    parser.add_argument("--library", type=Path, help="仅本人可访问的 services.local.json")
+    parser.add_argument("--list-services", action="store_true", help="离线列出可选工具")
     parser.add_argument("--nodes", type=Path)
     parser.add_argument("--fixed", type=Path)
     parser.add_argument("--labels", type=Path)
@@ -515,6 +486,12 @@ def main():
     os.umask(0o077)
     paths = dict(nodes=args.nodes, fixed=args.fixed, labels=args.labels, regions=args.regions)
     try:
+        if args.list_services:
+            catalog, _ = registry.load_catalog(args.custom, args.domain, args.library)
+            print(json.dumps({k: dict(menu=v["menu"], aliases=v.get("aliases", []))
+                              for k, v in catalog.items.items()}, ensure_ascii=False))
+            return
+        ensure(not (args.custom or args.domain) or args.use, "请指定自定义工具和地区")
         if args.scan:
             print(
                 json.dumps(
@@ -537,6 +514,9 @@ def main():
             args.core,
             args.geo_dir,
             use=args.use,
+            custom_file=args.custom,
+            domains=args.domain,
+            library=args.library,
             paths=paths,
             front_regions=args.front_region,
             bind_interface=args.bind_interface,

@@ -468,7 +468,14 @@ class Standalone(unittest.TestCase):
         geo = os.getenv("TEST_GEO_DIR")
         if not core or not geo:
             self.skipTest("requires TEST_CORE and TEST_GEO_DIR")
-        result = v3.generate(self.folder, "en0", measure=successful)
+        from services import Catalog
+
+        result = v3.generate(
+            self.folder, "en0", measure=successful,
+            use=["openai", "claude", "google-ai", "search", "grok=HK", "cursor=SG",
+                 "windsurf=US", "kiro=US", "perplexity=US", "extra=SG"],
+            catalog=Catalog({"extra": {"primary": ["ai.example.org"]}}),
+        )
         profile = yaml.safe_load(result.yaml)
 
         def build(reserve):
@@ -510,6 +517,8 @@ class Standalone(unittest.TestCase):
             (self.folder / "clash-verge.yaml").write_text(yaml.safe_dump(profile, allow_unicode=True))
             state = observe.active_profile(export, self.folder, api)
             self.assertEqual(state["choices"]["OpenAI 出口"], "新加坡 02")
+            self.assertEqual(state["choices"]["extra 出口"], "新加坡 01")
+            self.assertEqual(state["choices"]["Grok 出口"], "香港 01")
 
 
 def successful(cat, settings, dns, core):
