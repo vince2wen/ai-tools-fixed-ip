@@ -212,7 +212,23 @@ class Recheck(unittest.TestCase):
             export.write_bytes(raw)
             (root / "profiles/a.yaml").write_bytes(raw)
             (folder / "stop").touch()
+            # Production reports intentionally hide transport failures. In this
+            # local-only fixture keep the exception code to identify regressions.
+            errors = []
+
+            def trace(fn):
+                def call(*args, **kwargs):
+                    try:
+                        return fn(*args, **kwargs)
+                    except Exception as exc:
+                        errors.append(f"{fn.__name__}: {type(exc).__name__}: {exc}")
+                        raise
+                return call
+
+            stack.enter_context(patch.object(exit_check, "check_paths", trace(exit_check.check_paths)))
+            stack.enter_context(patch.object(exit_check.probe, "fetch", trace(exit_check.probe.fetch)))
             observe.worker(folder, export, root, 1, core)
+            self.assertFalse(errors, errors)
             result = live.load(folder / "result")
             self.assertEqual(result["status"], "complete", result)
             self.assertEqual(
