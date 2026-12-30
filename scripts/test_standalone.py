@@ -4,7 +4,7 @@ import json
 import os
 import unittest
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from platform_support import temporary as TemporaryDirectory
 
 import yaml
 import standalone as v3
@@ -13,8 +13,8 @@ import standalone as v3
 class Standalone(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.folder = Path(tmp.name)
+        self.folder = tmp.__enter__()
+        self.addCleanup(tmp.__exit__, None, None, None)
         nodes = [
             dict(
                 name=flag + " node",
@@ -180,7 +180,11 @@ class Standalone(unittest.TestCase):
         self.assertEqual(list(report["groups"]), ["Google AI 出口"])
         self.assertEqual(set(self.folder.iterdir()), set(before) | {out})
         self.assertTrue(all(p.read_bytes() == raw for p, raw in before.items()))
-        self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            import windows_support
+            self.assertTrue(windows_support.private_acl(out))
+        else:
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
         self.assertIn("192.0.2.99", out.read_text())
 
     def test_incomplete_node_list_stops_before_asking_for_a_benchmark(self):
@@ -428,7 +432,11 @@ class Standalone(unittest.TestCase):
         self.assertEqual(path.read_bytes(), b"original")
         target = self.folder / "new.yaml"
         v3.publish(target, b"new")
-        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        if os.name == "nt":
+            import windows_support
+            self.assertTrue(windows_support.private_acl(target))
+        else:
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
 
     def test_no_export_if_runtime_check_fails(self):
         from unittest.mock import Mock

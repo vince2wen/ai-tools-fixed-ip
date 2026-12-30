@@ -1,8 +1,7 @@
 """No subscriptions or external services. Synthetic exports and controller rows only."""
 import ipaddress
 import json
-from pathlib import Path
-import tempfile
+import platform_support
 import unittest
 from unittest.mock import Mock, patch
 
@@ -30,9 +29,9 @@ def row(uid, host, process):
 
 class Services(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
+        temp = platform_support.temporary()
+        self.folder = temp.__enter__()
+        self.addCleanup(temp.__exit__, None, None, None)
         (self.folder / "nodes.yaml").write_text(json.dumps({"proxies": [
             dict(name=region + " 01", type="socks5", port=1080, server="127.0.0.1")
             for region in ["JP", "SG"]]}))

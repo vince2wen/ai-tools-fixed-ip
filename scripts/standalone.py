@@ -7,19 +7,18 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
-import tempfile
 
 import yaml
 
 import live
 import services as registry
+import platform_support as platform
+from platform_support import CORE, primary_device, publish
 from regions import CODES, label as region_label, upstream_region
 from standalone_probe import measure, verify
 from live import ensure
 
 GROUPS = registry.DEFAULT.groups
-CORE = Path("/Applications/Clash Verge.app/Contents/MacOS/verge-mihomo")
 ECHO = "https://api.ipify.org/"
 LOCAL = ["DOMAIN,localhost,DIRECT", "DOMAIN-SUFFIX,local,DIRECT", "DOMAIN-SUFFIX,lan,DIRECT"] + [
     ("IP-CIDR6" if ":" in block else "IP-CIDR") + "," + block + ",DIRECT,no-resolve"
@@ -187,7 +186,7 @@ def generate(
     folder, device, *, measure=measure, core=None, use=None, front_regions=None, bind_interface=False,
     catalog=registry.DEFAULT,
 ):
-    ensure(re.fullmatch("en[0-9]+", device), "请核对物理网络接口")
+    ensure(platform.valid_device(device), "请核对物理网络接口")
     cat = inventory(folder, front_regions)
     source = yaml.safe_load(live.read(folder / "nodes.yaml"))
     selected = selection(use, available_regions(cat), catalog)
@@ -305,28 +304,6 @@ def render(cat, cfg, dns, plans, daily, count, selected, bind_interface, catalog
     return Profile(raw, expected, report, cfg["interface-name"], hosts)
 
 
-def publish(path, data):
-    """Atomic create-only delivery. Never overwrite a previous private export."""
-    with tempfile.NamedTemporaryFile(dir=path.parent) as staging:
-        staging.write(data)
-        staging.flush()
-        os.fsync(staging.fileno())
-        os.link(staging.name, path)
-
-
-def primary_device():
-    text = subprocess.check_output(
-        ["/usr/sbin/scutil"],
-        input="show State:/Network/Global/IPv4\n",
-        text=True,
-        stderr=subprocess.DEVNULL,
-        timeout=5,
-    )
-    devices = re.findall(r"PrimaryInterface\s*:\s*(en[0-9]+)\b", text)
-    ensure(len(devices) == 1, "没有找到唯一物理网络接口")
-    return devices[0]
-
-
 def materials(temp, *, folder=None, nodes=None, fixed=None, labels=None, regions=None):
     """Read only the supplied files. Never consume earlier settings or observations."""
     if folder is not None:
@@ -365,7 +342,7 @@ def materials(temp, *, folder=None, nodes=None, fixed=None, labels=None, regions
 def scan(folder, *, front_regions=None, **paths):
     from collections import Counter
 
-    with tempfile.TemporaryDirectory() as temp:
+    with platform.temporary() as temp:
         work = Path(temp)
         materials(work, folder=folder, **paths)
         cat = inventory(work, front_regions)
@@ -414,9 +391,7 @@ def build(
         if directory is None:
             continue
         ensure(
-            directory.is_dir()
-            and directory.stat().st_uid == os.getuid()
-            and not directory.stat().st_mode & 0o077,
+            platform.is_private(directory),
             "材料和输出请放在仅本人可访问的私有目录",
         )
         ensure(
@@ -429,7 +404,7 @@ def build(
                and library.resolve() != output.resolve(), "请使用独立的私有规则库 services.local.json")
     catalog, cached = registry.load_catalog(custom_file, domains, library)
     # Snapshot only these files. Old settings, profiles and observations are never consulted.
-    with tempfile.TemporaryDirectory() as temp:
+    with platform.temporary() as temp:
         materials(Path(temp), folder=folder, **(paths or {}))
         profile = generate(
             Path(temp),
@@ -467,6 +442,8 @@ def main():
     parser.add_argument("--labels", type=Path)
     parser.add_argument("--regions", help="一个共同地区或逐条地区，如 SG,SG,HK")
     parser.add_argument("--front-region", action="append", help="补充未知节点的地区，如 F1=JP，可重复")
+    parser.add_argument("--init-private", type=Path, help="新建仅本人可访问的目录，不修改已有目录")
+    parser.add_argument("--interface", help="有多条默认路由时指定本次测试网卡")
     parser.add_argument("--bind-interface", action="store_true", help="导出时固定使用当前物理网卡")
     parser.add_argument("--scan", action="store_true", help="仅离线清点")
     parser.add_argument(
@@ -480,12 +457,16 @@ def main():
     parser.add_argument(
         "--geo-dir",
         type=Path,
-        default=Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev",
+        default=platform.VERGE_DIR,
     )
     args = parser.parse_args()
     os.umask(0o077)
     paths = dict(nodes=args.nodes, fixed=args.fixed, labels=args.labels, regions=args.regions)
     try:
+        if args.init_private:
+            platform.create_private(args.init_private)
+            print('{"created": true}')
+            return
         if args.list_services:
             catalog, _ = registry.load_catalog(args.custom, args.domain, args.library)
             print(json.dumps({k: dict(menu=v["menu"], aliases=v.get("aliases", []))
@@ -510,7 +491,7 @@ def main():
         report = build(
             args.folder,
             args.output,
-            primary_device(),
+            primary_device(args.interface),
             args.core,
             args.geo_dir,
             use=args.use,
@@ -523,6 +504,8 @@ def main():
         )
     except live.Stop as exc:
         parser.exit(2, str(exc) + "\n")
+    except ImportError:
+        parser.exit(2, "缺少平台依赖，请核对 psutil 和 Windows 的 pywin32\n")
     except Exception as exc:
         parser.exit(2, "生成中止，请检查原材料、内核或网络环境 (" + type(exc).__name__ + ")\n")
     print(json.dumps(report, ensure_ascii=False))

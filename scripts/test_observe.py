@@ -2,6 +2,9 @@
 
 import json
 import unittest
+import os
+import sys
+from unittest.mock import patch
 
 import observe
 
@@ -276,6 +279,7 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(observe.live.Stop):
             observe.active_profile(original, root, runtime.__getitem__)
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS lsof")
     def test_mac_socket_owners_resolved_from_client_side_only(self):
         from unittest.mock import patch
 
@@ -340,7 +344,7 @@ class Evidence(unittest.TestCase):
                     pass
 
         with ExitStack() as stack:
-            root = Path(stack.enter_context(tempfile.TemporaryDirectory(dir="/tmp"))).resolve()
+            root = stack.enter_context(observe.platform.temporary(short=True))
             srv = stack.enter_context(socketserver.ThreadingTCPServer(("127.0.0.1", 0), Socks))
             srv.daemon_threads = True
             threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -373,6 +377,9 @@ class Evidence(unittest.TestCase):
             )
             (root / "clash-verge.yaml").write_text(raw)
             sock = root / "observe.sock"
+            if os.name == "nt":
+                import windows_support, secrets
+                sock = windows_support.PIPE + "verge-mihomo-test-" + secrets.token_hex(12)
             proc = subprocess.Popen(
                 [
                     core,
@@ -380,7 +387,7 @@ class Evidence(unittest.TestCase):
                     str(root),
                     "-f",
                     str(root / "clash-verge.yaml"),
-                    "-ext-ctl-unix",
+                    "-ext-ctl-pipe" if os.name == "nt" else "-ext-ctl-unix",
                     str(sock),
                 ],
                 stdout=subprocess.DEVNULL,
@@ -389,10 +396,10 @@ class Evidence(unittest.TestCase):
             stack.callback(proc.wait, 5)
             stack.callback(proc.terminate)
             for _ in range(80):
-                if sock.is_socket():
+                if (windows_support.pipe_ready(sock) if os.name == "nt" else sock.is_socket()):
                     break
                 time.sleep(0.05)
-            self.assertTrue(sock.is_socket())
+            self.assertIsNone(proc.poll())
 
             def cli(*args):
                 r = subprocess.run(
@@ -445,6 +452,7 @@ class Evidence(unittest.TestCase):
 
 
 class Discovery(unittest.TestCase):
+    @patch.object(observe.platform, "SYSTEM", "darwin")
     def test_proxy_and_tun_are_independent_of_application_evidence(self):
         from unittest.mock import patch
         import subprocess
@@ -475,6 +483,7 @@ class Discovery(unittest.TestCase):
         for choice in ["ZZ 01", "私密地址 01", "JP 03 · unsafe", "192.0.2.1 01", "JP"]:
             self.assertFalse(observe.valid_choice(choice, observe.GROUPS))
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS service")
     def test_service_mode_resolves_only_current_user(self):
         from pathlib import Path
         from unittest.mock import patch

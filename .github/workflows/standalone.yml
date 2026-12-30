@@ -1,0 +1,42 @@
+name: Standalone profile tests
+on:
+  push:
+    branches: [v4, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  standalone:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    env:
+      PYTHONUTF8: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install PyYAML "psutil>=6"
+      - if: runner.os == 'Windows'
+        run: |
+          python -m pip install pywin32
+          # Use OpenSSL curl so the synthetic TLS test can trust a short-lived local CA.
+          "C:\Program Files\Git\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+          "C:\Program Files\Git\usr\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Prepare disposable test core and routing data
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/test_core.py
+      - name: Test generation, observation and two-hop IP validation
+        working-directory: scripts
+        run: python -m unittest -v test_platform_support test_services test_standalone test_observe test_exit_check

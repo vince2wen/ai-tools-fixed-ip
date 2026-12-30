@@ -188,9 +188,16 @@ class Recheck(unittest.TestCase):
                 source["authentication"] = ["test:private"]
                 return source, None
 
-            with patch.object(live, "controller", wraps=live.controller) as controller:
-                _, api, _ = stack.enter_context(standalone_probe.isolated(core, build))
-                root, sock = controller.call_args.args
+            with patch.object(standalone_probe.platform, "core_env",
+                              wraps=standalone_probe.platform.core_env) as env:
+                if os.name == "nt":
+                    import windows_support as transport
+                else:
+                    transport = live
+                with patch.object(transport, "controller", wraps=transport.controller) as controller:
+                    _, api, _ = stack.enter_context(standalone_probe.isolated(core, build))
+                    root = env.call_args.args[0]
+                    sock = controller.call_args.args[0 if os.name == "nt" else 1]
             stack.enter_context(patch.object(observe, "controller_path", return_value=sock))
             stack.enter_context(patch.dict(os.environ, CURL_CA_BUNDLE=str(cert)))
             stack.enter_context(

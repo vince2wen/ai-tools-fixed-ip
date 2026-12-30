@@ -13,7 +13,6 @@ import ssl
 import statistics
 import subprocess
 import sys
-import tempfile
 import time
 from urllib.parse import quote
 
@@ -24,6 +23,7 @@ import live
 from live import ensure
 import migration
 import probe
+import platform_support as platform
 
 
 def log(message):
@@ -34,15 +34,21 @@ def log(message):
 def isolated(core, build, geo=None, raw=None):
     """Reserve loopback ports until launch, then verify ownership before sending secrets."""
     ensure(core and Path(core).is_absolute() and os.access(core, os.X_OK), "未找到可执行的 Mihomo")
-    ensure(shutil.which("lsof"), "需要 lsof 核实隔离端口")
-    with tempfile.TemporaryDirectory(prefix="fixed-", dir="/tmp") as tmp, ExitStack() as held:
+    with platform.temporary(short=True) as tmp, ExitStack() as held:
         work = Path(tmp).resolve()
-        sock = work / "api.sock"
-        env = dict(PATH=os.environ["PATH"], HOME=str(work))
+        windows = platform.SYSTEM == "win32"
+        if windows:
+            import windows_support
+            sock = windows_support.PIPE + "fixed-ip-" + secrets.token_hex(16)
+        else:
+            sock = work / "api.sock"
+        env = platform.core_env(work)
         ports = set()
 
         def reserve():
             listener = held.enter_context(socket.socket())
+            if windows:
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
             ports.add(port)
@@ -68,7 +74,7 @@ def isolated(core, build, geo=None, raw=None):
         lint(path)
         held.close()
         proc = subprocess.Popen(
-            [core, "-d", str(work), "-f", str(path), "-ext-ctl-unix", str(sock)],
+            [core, "-d", str(work), "-f", str(path), "-ext-ctl-pipe" if windows else "-ext-ctl-unix", str(sock)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             env=env,
@@ -76,15 +82,8 @@ def isolated(core, build, geo=None, raw=None):
         try:
             for _ in range(100):
                 ensure(proc.poll() is None, "隔离内核启动中断")
-                if sock.is_socket():
-                    rows = subprocess.run(
-                        ["lsof", "-nP", "-a", "-p", str(proc.pid), "-iTCP", "-sTCP:LISTEN", "-Fn"],
-                        capture_output=True,
-                        text=True,
-                        timeout=4,
-                    ).stdout.splitlines()
-                    bound = {int(r.rsplit(":", 1)[-1]) for r in rows if r.startswith("n127.0.0.1:")}
-                    if ports and ports <= bound:
+                if (windows or sock.is_socket()) and ports and ports <= platform.listeners(proc.pid):
+                    if not windows or windows_support.pipe_ready(sock):
                         break
                 time.sleep(0.1)
             else:
@@ -97,7 +96,8 @@ def isolated(core, build, geo=None, raw=None):
                     ensure(conn.getresponse().status in (403, 407), "隔离端口不要求认证，已停止")
                 finally:
                     conn.close()
-            yield items, live.controller(work, sock), proc.pid
+            api = windows_support.controller(sock, proc.pid) if windows else live.controller(work, sock)
+            yield items, api, proc.pid
         finally:
             proc.terminate()
             try:
@@ -130,6 +130,8 @@ def listeners(batch, dns, allowed):
 
 
 def check_interface(pid, device):
+    if platform.SYSTEM != "darwin":
+        return platform.verify_interface(pid, device)
     flows = migration.traffic(pid)
     outbound = [
         (dev, rx, tx)

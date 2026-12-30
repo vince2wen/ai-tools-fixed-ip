@@ -11,6 +11,8 @@ import time
 import yaml
 import live
 import exit_check
+import platform_support as platform
+from platform_support import VERGE_DIR
 
 from live import ensure
 from regions import valid_choice
@@ -303,7 +305,10 @@ def system_proxy(text, runtime):
 def network_status(runtime):
     """Read switches only. Even a live utun device cannot prove app coverage."""
     try:
-        proxy = system_proxy(command("/usr/sbin/scutil", "--proxy"), runtime)
+        if platform.SYSTEM == "darwin":
+            proxy = system_proxy(command("/usr/sbin/scutil", "--proxy"), runtime)
+        else:
+            proxy = platform.proxy_status(runtime)
     except (OSError, subprocess.SubprocessError, ValueError):
         proxy = "unknown"
     tun = runtime.get("tun") or {}
@@ -311,7 +316,11 @@ def network_status(runtime):
     if tun.get("enable") is True:
         status = "enabled"
         device = tun.get("device") or ""
-        if re.fullmatch(r"utun[0-9]+", device):
+        if platform.SYSTEM != "darwin" and device:
+            stats = platform.psutil_module().net_if_stats()
+            if device in stats:
+                status = "up" if stats[device].isup else "down"
+        elif re.fullmatch(r"utun[0-9]+", device):
             try:
                 flags = command("/sbin/ifconfig", device).split("\n", 1)[0]
                 status = "up" if re.search(r"\bUP\b", flags) else "down"
@@ -324,6 +333,8 @@ def network_status(runtime):
 
 def owners(port, catalog=DEFAULT):
     """Resolve missing process metadata without inspecting command-line arguments."""
+    if platform.SYSTEM != "darwin":
+        return platform.owner_labels(port, lambda name: app_label(name, catalog))
     try:
         rows = command(
             "/usr/sbin/lsof",
@@ -400,10 +411,12 @@ def watch(get, state, seconds, ready, finish, observed_paths=None):
     return observation.report()
 
 
-VERGE_DIR = Path.home() / "Library/Application Support/io.github.clash-verge-rev.clash-verge-rev"
-
-
 def controller_path(root):
+    if platform.SYSTEM == "win32":
+        import windows_support
+        return windows_support.controller_path(root)
+    if platform.SYSTEM != "darwin":
+        return platform.linux_controller(root)
     # Verge passes the socket on the command line. Its YAML may name a stale path.
     processes = command("/bin/ps", "-axo", "pid=,command=")
     matches = []
@@ -459,14 +472,18 @@ def discover(get, app, seconds, ready, finish):
 def worker(directory, export, root, seconds, core=CORE, passive=False, app=None):
     try:
         sock = controller_path(root)
-        inode = sock.stat().st_ino
-        get = live.controller(root, sock)
+        inode = platform.control_identity(sock)
+        if platform.SYSTEM == "win32":
+            import windows_support
+            get = windows_support.controller(sock)
+        else:
+            get = live.controller(root, sock)
         if app is not None:
             candidates = discover(
                 get, app, seconds, lambda: record(directory, "ready", passive=True),
                 lambda: (directory / "stop").exists(),
             )
-            ensure(sock.stat().st_ino == inode, "观察期间内核变化，未采用候选域名")
+            ensure(platform.control_identity(sock) == inode, "观察期间内核变化，未采用候选域名")
             record(directory, "complete", candidates=candidates)
             return
         state = active_profile(export, root, get)
@@ -476,7 +493,7 @@ def worker(directory, export, root, seconds, core=CORE, passive=False, app=None)
         def current_profile():
             current = active_profile(export, root, get)
             ensure(
-                sock.stat().st_ino == inode
+                platform.control_identity(sock) == inode
                 and all(current[k] == state[k] for k in ("port", "choices", "digest")),
                 "验收期间配置变化，本次结果未采用",
             )
@@ -520,10 +537,7 @@ def session(token):
 
 def verify_directory(directory):
     ensure(
-        directory.is_dir()
-        and not directory.is_symlink()
-        and directory.stat().st_uid == os.getuid()
-        and not directory.stat().st_mode & 0o077,
+        platform.is_private(directory),
         "找不到本次私有验收结果",
     )
 
@@ -586,7 +600,7 @@ def main():
             discovering = args.action == "discover"
             token = secrets.token_hex(12)
             directory = session(token)
-            directory.mkdir(mode=0o700)
+            platform.create_private(directory)
             subprocess.Popen(
                 [
                     sys.executable,
@@ -607,7 +621,7 @@ def main():
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                **platform.child_options(),
             )
             result = dict(wait_for_report(directory, True), session=token, seconds=args.seconds)
         print(json.dumps(result, ensure_ascii=False))
